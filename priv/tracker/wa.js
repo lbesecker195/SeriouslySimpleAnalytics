@@ -644,10 +644,45 @@
     lastInteractionAt = Date.now();
   }
 
+  // A background tab is not dwell time at all, let alone active time — a page
+  // left open in another tab for an hour did not hold anyone's attention for
+  // an hour.
+  function isVisible() {
+    return document.visibilityState !== 'hidden';
+  }
+
   function isActive() {
-    return (
-      document.visibilityState !== 'hidden' && Date.now() - lastInteractionAt < config.idleMs
-    );
+    return isVisible() && Date.now() - lastInteractionAt < config.idleMs;
+  }
+
+  // Commits elapsed-since-last-tick into dwell/active and resets the clock.
+  // Shared by the heartbeat, page finish, and the visibility transition
+  // itself, so all three measure the same way.
+  //
+  // `visibleOverride`, when given, replaces the live visibility check. The
+  // visibilitychange listener needs this: by the time its "hidden" handler
+  // runs, the API already reports hidden, but every millisecond since the
+  // last tick was still genuinely on-screen — without the override that
+  // sliver would read as background time it never was.
+  function bankDwell(visibleOverride) {
+    var at = Date.now();
+    var elapsed = Math.max(0, at - lastTickAt);
+    lastTickAt = at;
+
+    var visible = typeof visibleOverride === 'boolean' ? visibleOverride : isVisible();
+    var active = visible && Date.now() - lastInteractionAt < config.idleMs;
+
+    if (visible) {
+      session.dwell += elapsed;
+      if (active) session.active += elapsed;
+    }
+
+    if (page && visible) {
+      page.dwell += elapsed;
+      if (active) page.active += elapsed;
+    }
+
+    return active;
   }
 
   // --------------------------------------------------------------- heatmap
@@ -679,22 +714,13 @@
   }
 
   function tick() {
-    var at = Date.now();
     // Elapsed is measured rather than assumed: browsers throttle timers in
-    // background tabs, so a "1 second" tick can arrive a minute late and that
-    // minute is real dwell time even though none of it was active.
-    var elapsed = Math.max(0, at - lastTickAt);
-    lastTickAt = at;
-
-    var active = isActive();
-    session.dwell += elapsed;
+    // background tabs, so a "1 second" tick can arrive a minute late. That
+    // minute belongs to dwell only if the tab was actually in front of
+    // someone for it — a page left open in a background tab does not accrue
+    // dwell just because the browser eventually woke the timer up.
+    var active = bankDwell();
     session.ticks += 1;
-    if (active) session.active += elapsed;
-
-    if (page) {
-      page.dwell += elapsed;
-      if (active) page.active += elapsed;
-    }
 
     refreshScroll();
 
@@ -1315,17 +1341,7 @@
   // ----------------------------------------------------------- page finish
 
   function finishPage() {
-    var at = Date.now();
-    var elapsed = Math.max(0, at - lastTickAt);
-    lastTickAt = at;
-
-    var active = isActive();
-    session.dwell += elapsed;
-    if (active) session.active += elapsed;
-    if (page) {
-      page.dwell += elapsed;
-      if (active) page.active += elapsed;
-    }
+    bankDwell();
 
     refreshScroll();
 
@@ -1387,12 +1403,16 @@
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
+        // By the time this runs, isVisible() already reports hidden — but
+        // every millisecond since the last tick was still genuinely
+        // foreground, so bank it as visible before that sliver is lost.
+        bankDwell(true);
         flushNow();
       } else {
-        // A restored tab was not accruing active time; resume from now so the
-        // hidden stretch is not retroactively counted as engagement.
+        // The hidden stretch was not accruing dwell or active time; bank it
+        // as background (zero) rather than retroactively counting it.
+        bankDwell(false);
         interacted();
-        lastTickAt = Date.now();
       }
     });
 
@@ -1632,8 +1652,9 @@
     state: function () {
       // Dwell is banked on the heartbeat, which backs off to fifteen seconds
       // once a visit runs long. Anything reading this wants the number now, so
-      // the time since the last tick is added rather than waited for.
-      var sinceTick = Math.max(0, Date.now() - lastTickAt);
+      // the time since the last tick is added rather than waited for — but
+      // only when the tab is actually in front of someone right now.
+      var sinceTick = isVisible() ? Math.max(0, Date.now() - lastTickAt) : 0;
       var activeNow = isActive();
 
       return {
