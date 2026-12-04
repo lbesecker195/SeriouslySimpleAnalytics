@@ -350,6 +350,12 @@ defmodule WebAnalyticsWeb.AdminLive do
 
   def ago(%NaiveDateTime{} = at), do: at |> DateTime.from_naive!("Etc/UTC") |> ago()
 
+  @doc "Scroll depth rounded to the nearest 10% — a live view doesn't need single-percent noise."
+  def scroll_pct(nil), do: nil
+
+  def scroll_pct(pct) when is_integer(pct),
+    do: pct |> max(0) |> min(100) |> then(&(round(&1 / 10) * 10))
+
   @doc "A window's label, for the buttons and the column headings."
   def window_label(:hour), do: "1h"
   def window_label(:day), do: "24h"

@@ -239,7 +239,7 @@ defmodule WebAnalytics.Admin do
       )
 
     totals
-    |> Map.put(:sessions_list, with_events(sessions))
+    |> Map.put(:sessions_list, sessions |> with_events() |> with_scroll())
     |> Map.put(:series, concurrent_series(base, now))
     |> Map.put(:as_of, now)
   end
@@ -289,6 +289,29 @@ defmodule WebAnalytics.Admin do
       |> Map.put(:events, Map.get(counts, session.id, 0))
       |> Map.put(:last_event, Map.get(latest, session.id))
     end)
+  end
+
+  # How far down the page each visit currently sits, not how far down the
+  # deepest page it ever visited: `session.max_scroll_pct` only grows, so a
+  # visit that scrolled 90% of a long page and then moved to a short one
+  # would still read 90% here. The newest pageview's own scroll is what a
+  # realtime view is actually asking about.
+  defp with_scroll([]), do: []
+
+  defp with_scroll(sessions) do
+    ids = Enum.map(sessions, & &1.id)
+
+    scroll_by_session =
+      Repo.all(
+        from p in Pageview,
+          where: p.session_id in ^ids,
+          distinct: p.session_id,
+          order_by: [asc: p.session_id, desc: p.seq],
+          select: {p.session_id, p.max_scroll_pct}
+      )
+      |> Map.new()
+
+    Enum.map(sessions, &Map.put(&1, :scroll_pct, Map.get(scroll_by_session, &1.id)))
   end
 
   # Every minute of the last thirty, including the quiet ones, and a session
