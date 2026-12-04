@@ -1596,6 +1596,24 @@ defmodule WebAnalytics.Analytics do
     )
   end
 
+  @doc """
+  Every anomalous session in range, not a capped sample of it.
+
+  The Anomalies tab exists to answer "what, exactly, got held back" — a reader
+  staring at "dwell_outlier: 338" cannot audit that number against sixty rows
+  borrowed from the general session list, which shows whichever sessions are
+  most recent regardless of which of them tripped a rule. This ignores the
+  anomaly toggle entirely (it would otherwise filter out the very sessions
+  being asked for) and the row checkboxes, same as `recent_sessions/2`.
+  """
+  def anomalous_sessions(f) do
+    Repo.all(
+      from s in sessions_scope(%{f | exclude_anomalies: false, exclude_sessions: []}),
+        where: s.anomalous,
+        order_by: [desc: s.started_at]
+    )
+  end
+
   # Two windows, because they answer different questions. Thirty minutes is the
   # conventional "active users" figure — how many people are around. Thirty
   # seconds is who is touching the page as you watch, which is the number you

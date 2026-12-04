@@ -221,6 +221,35 @@ defmodule WebAnalyticsWeb.DashboardLiveTest do
     assert html =~ "/secret-corner"
   end
 
+  describe "the anomalies tab" do
+    test "lists every held-back session with the rule it tripped", %{conn: conn, site: site} do
+      submit(site, [
+        init_event(),
+        pageview_event(1, "/docs", %{"title" => "Docs"}),
+        %{"n" => "end", "t" => 1_000_000, "pv" => 1, "d" => 20 * 3_600_000, "am" => 0, "sp" => 0}
+      ])
+
+      AnomalyWorker.classify_all()
+
+      {:ok, _live, html} = live(conn, ~p"/dashboard?site=dash&range=30d&tab=anomalies")
+
+      assert html =~ "Every session held back"
+      assert html =~ "1 session(s)"
+      assert html =~ "/docs"
+      assert html =~ "Parked idle tab"
+
+      # The clean visit from the shared setup never shows up here.
+      refute html =~ "/pricing"
+    end
+
+    test "says plainly when nothing has been held back", %{conn: conn} do
+      {:ok, _live, html} = live(conn, ~p"/dashboard?site=dash&range=30d&tab=anomalies")
+
+      assert html =~ "0 session(s)"
+      assert html =~ "Nothing has been held back in this range."
+    end
+  end
+
   test "the coverage tab shows the pages the tag never reported", %{conn: conn} do
     {:ok, _live, html} = live(conn, ~p"/dashboard?site=dash&range=30d&tab=coverage")
 
