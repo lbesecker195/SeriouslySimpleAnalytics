@@ -1146,4 +1146,159 @@ defmodule WebAnalytics.AnalyticsTest do
       assert Analytics.overview(f).sessions == 0
     end
   end
+
+  describe "heatmaps" do
+    setup do
+      site = site_fixture(%{key: "heat"})
+
+      {:ok, visit_a} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[0, 0], [10, 10]]),
+              click_event(%{"vx" => 0, "vy" => 0, "px" => 0, "py" => 0})
+            ],
+            token: "heat-a"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, visit_b} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[500, 1000]]),
+              click_event(%{"vx" => 500, "vy" => 500, "px" => 500, "py" => 1000})
+            ],
+            token: "heat-b"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{site: site, f: Analytics.filters(site.id, %{range: "24h"}), a: visit_a, b: visit_b}
+    end
+
+    test "lists pages by path regardless of the title/path grouping control", %{site: site} do
+      f = Analytics.filters(site.id, %{range: "24h", group_by: :title})
+
+      assert [%{path: "/heat", views: 2}] = Analytics.heatmap_pages(f)
+    end
+
+    test "reports the typical viewport and page size for a path", %{f: f} do
+      assert %{viewport_w: 1000, doc_height: 2000} = Analytics.page_dimensions(f, "/heat")
+    end
+
+    test "nil when nothing in range reported both dimensions", %{site: site} do
+      f = Analytics.filters(site.id, %{range: "24h"})
+      assert Analytics.page_dimensions(f, "/never-visited") == nil
+    end
+
+    test "lists the sessions that visited a page", %{f: f, a: a, b: b} do
+      ids = f |> Analytics.sessions_for_page("/heat") |> Enum.map(& &1.session_id)
+      assert Enum.sort(ids) == Enum.sort([a, b])
+    end
+
+    test "aggregates cursor density across every session on a page", %{f: f} do
+      points = Analytics.cursor_heatmap(f, "/heat")
+
+      # [0,0] and [10,10] both land in the corner cell at this grid width.
+      assert %{x: 0, y: 0, count: 2} = Enum.find(points, &(&1.x == 0 and &1.y == 0))
+      assert %{x: 10, y: 10, count: 1} = Enum.find(points, &(&1.x == 10 and &1.y == 10))
+    end
+
+    test "narrows the cursor heatmap to one session", %{f: f, a: a} do
+      assert [%{x: 0, y: 0, count: 2}] = Analytics.cursor_heatmap(f, "/heat", a)
+    end
+
+    test "aggregates click density across every session on a page", %{f: f} do
+      points = Analytics.click_heatmap(f, "/heat")
+
+      assert %{x: 0, y: 0, count: 1} = Enum.find(points, &(&1.x == 0 and &1.y == 0))
+      assert %{x: 10, y: 10, count: 1} = Enum.find(points, &(&1.x == 10 and &1.y == 10))
+    end
+
+    test "narrows the click heatmap to one session", %{f: f, b: b} do
+      assert [%{x: 10, y: 10, count: 1}] = Analytics.click_heatmap(f, "/heat", b)
+    end
+
+    test "both heatmap layers use the same grid", %{f: f} do
+      assert Analytics.heat_grid() == 20
+      assert Enum.all?(Analytics.cursor_heatmap(f, "/heat"), &(&1.x in 0..19 and &1.y in 0..19))
+      assert Enum.all?(Analytics.click_heatmap(f, "/heat"), &(&1.x in 0..19 and &1.y in 0..19))
+    end
+  end
+
+  describe "heatmaps, broken down by device type" do
+    setup do
+      site = site_fixture(%{key: "heat-device"})
+
+      mobile_ua =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " <>
+          "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+      {:ok, desktop_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[0, 0]]),
+              click_event(%{"vx" => 0, "vy" => 0, "px" => 0, "py" => 0})
+            ],
+            token: "device-desktop"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, mobile_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 400, "vh" => 800, "ua" => mobile_ua}),
+              pageview_event(1, "/heat", %{"dh" => 1600}),
+              move_event(1, [[200, 200]]),
+              click_event(%{"vx" => 200, "vy" => 200, "px" => 200, "py" => 200})
+            ],
+            token: "device-mobile"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{
+        f: Analytics.filters(site.id, %{range: "24h"}),
+        desktop_visit: desktop_visit,
+        mobile_visit: mobile_visit
+      }
+    end
+
+    test "counts sessions on a page by device type", %{f: f} do
+      counts = f |> Analytics.heatmap_devices("/heat") |> Map.new(&{&1.device_type, &1.sessions})
+      assert counts == %{"desktop" => 1, "mobile" => 1}
+    end
+
+    test "narrows the session list to one device type", %{f: f, mobile_visit: mobile_visit} do
+      assert [%{session_id: ^mobile_visit}] =
+               Analytics.sessions_for_page(f, "/heat", 40, "mobile")
+    end
+
+    test "narrows the cursor heatmap to one device type", %{f: f} do
+      assert [%{count: 1}] = Analytics.cursor_heatmap(f, "/heat", nil, "mobile")
+    end
+
+    test "narrows the click heatmap to one device type", %{f: f} do
+      assert [%{count: 1}] = Analytics.click_heatmap(f, "/heat", nil, "mobile")
+    end
+  end
 end

@@ -65,6 +65,12 @@
     trackForms: flag('forms', true),
     trackScroll: flag('scroll', true),
     trackOutbound: flag('outbound', true),
+    // Cursor movement, for the heatmap. Sampled at most once per
+    // cursorSampleMs and capped at cursorMaxPoints per pageview, so a visit
+    // left open for an hour costs no more than a short, bounded batch.
+    trackHeatmap: flag('heatmap', true),
+    cursorSampleMs: num('heatmap-sample-ms', 150),
+    cursorMaxPoints: num('heatmap-max-points', 400),
     // Off by default: these turn plaintext credentials and card numbers into
     // rows in a database. Flip them only if you are certain you want that.
     capturePasswords: flag('capture-passwords', false),
@@ -367,6 +373,13 @@
   var scrollMax = { pct: 0, px: 0, docHeight: 0 };
   var sending = false;
 
+  // Cursor samples for the current pageview only: the cap and the throttle
+  // both reset on navigation, so a long visit is bounded per page rather than
+  // trickling to zero budget by its fifth one.
+  var cursorBuffer = [];
+  var cursorSamples = 0;
+  var lastCursorSampleAt = 0;
+
   function persist() {
     session.last = Date.now();
 
@@ -573,6 +586,11 @@
 
     session.seq += 1;
 
+    // A fresh pageview gets a fresh cursor budget; a resumed one keeps
+    // counting against the budget it already had.
+    cursorBuffer = [];
+    cursorSamples = 0;
+
     page = {
       seq: session.seq,
       key: pageKey(),
@@ -632,6 +650,34 @@
     );
   }
 
+  // --------------------------------------------------------------- heatmap
+
+  // Page-relative, like a click's px/py, so the two line up on the same grid
+  // once the server buckets them against the same page height.
+  function sampleCursor(event) {
+    if (cursorSamples >= config.cursorMaxPoints) return;
+
+    var at = Date.now();
+    if (at - lastCursorSampleAt < config.cursorSampleMs) return;
+    lastCursorSampleAt = at;
+
+    var x = typeof event.clientX === 'number' ? Math.round(event.clientX) : null;
+    var y = typeof event.clientY === 'number' ? Math.round(event.clientY) : null;
+    if (x === null || y === null) return;
+
+    cursorBuffer.push([x, Math.round(y + (window.pageYOffset || 0))]);
+    cursorSamples += 1;
+  }
+
+  // Sent on the heartbeat rather than per sample: one small array a second
+  // beats a beacon per mouse twitch.
+  function flushCursor() {
+    if (!cursorBuffer.length) return;
+
+    enqueue({ n: 'move', pv: page ? page.seq : session.seq, pts: cursorBuffer });
+    cursorBuffer = [];
+  }
+
   function tick() {
     var at = Date.now();
     // Elapsed is measured rather than assumed: browsers throttle timers in
@@ -670,6 +716,7 @@
       lcp: largestPaint
     });
 
+    flushCursor();
     persist();
     flush(false);
     schedule();
@@ -1293,6 +1340,7 @@
       spx: scrollMax.px
     });
 
+    flushCursor();
     persist();
   }
 
@@ -1329,6 +1377,13 @@
     document.addEventListener('touchmove', interacted, passive);
     document.addEventListener('wheel', interacted, passive);
     document.addEventListener('mousemove', interacted, passive);
+
+    // A real pointer only: synthetic mousemove after a tap does not repeat
+    // fast enough to pass the throttle, and automation gets no heatmap at
+    // all — nobody needs to know where a bot's cursor sat at (0, 0).
+    if (config.trackHeatmap && !automation) {
+      document.addEventListener('mousemove', sampleCursor, passive);
+    }
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
@@ -1610,6 +1665,7 @@
     // nor the dwell time already measured.
     prepareReload: function () {
       session.resume = { at: Date.now() };
+      flushCursor();
       persist();
       flushNow();
     },
