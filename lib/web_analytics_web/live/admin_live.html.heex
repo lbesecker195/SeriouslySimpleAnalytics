@@ -132,6 +132,7 @@
                 <th>Referrer</th>
                 <th class="text-right">Pages</th>
                 <th class="text-right">Dwell</th>
+                <th class="text-right">Scroll</th>
                 <th>Where</th>
                 <th>IP</th>
               </tr>
@@ -211,6 +212,10 @@
                   <span :if={session.pageviews == 0 and session.events == 0}>0</span>
                 </td>
                 <td class="text-right tabular-nums">{duration(session.dwell_ms)}</td>
+                <td class="text-right tabular-nums">
+                  <span :if={session.scroll_pct}>{scroll_pct(session.scroll_pct)}%</span>
+                  <span :if={is_nil(session.scroll_pct)} class="text-base-content/40">—</span>
+                </td>
                 <td class="text-[11px] whitespace-nowrap">
                   {session.city || session.country || "—"}
                 </td>
@@ -219,7 +224,7 @@
                 </td>
               </tr>
               <tr :if={@live.sessions_list == []}>
-                <td colspan="11" class="text-center py-8 text-base-content/50">
+                <td colspan="12" class="text-center py-8 text-base-content/50">
                   Nobody in the last 30 minutes
                 </td>
               </tr>

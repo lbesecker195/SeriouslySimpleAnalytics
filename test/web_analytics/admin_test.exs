@@ -248,6 +248,60 @@ defmodule WebAnalytics.AdminTest do
       assert row.events == 0
       assert row.last_event == nil
     end
+
+    test "scroll is the current page's, not the deepest page ever seen" do
+      site = site_fixture(%{key: "live-scroll"})
+      now = DateTime.utc_now()
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(),
+              pageview_event(1, "/long-page"),
+              tick_event(1, %{"sp" => 90, "spx" => 9_000}),
+              pageview_event(2, "/short-page"),
+              tick_event(2, %{"sp" => 20, "spx" => 400})
+            ],
+            token: "scrolled-off"
+          ),
+          received_at: now
+        )
+
+      WebAnalytics.Repo.update_all(
+        from(s in WebAnalytics.Tracking.Session, where: s.token == "scrolled-off"),
+        set: [last_seen_at: now]
+      )
+
+      [row] = Admin.active_now(Admin.scope(), now).sessions_list
+
+      # The session-wide max only ever grows, so a stale 90% would still be
+      # sitting there -- the realtime view wants what the visit is doing now.
+      assert row.scroll_pct == 20
+    end
+
+    test "scroll is nil, not zero, for a visit with no pageview" do
+      site = site_fixture(%{key: "live-scroll-none"})
+      now = DateTime.utc_now()
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [init_event(), event_event("run_started")], token: "no-pageview"),
+          received_at: now
+        )
+
+      WebAnalytics.Repo.update_all(
+        from(s in WebAnalytics.Tracking.Session, where: s.token == "no-pageview"),
+        set: [channel: "ai", last_seen_at: now]
+      )
+
+      [row] = Admin.active_now(%{Admin.scope() | channel: "ai"}, now).sessions_list
+
+      assert row.scroll_pct == nil
+    end
   end
 
   describe "counters/1" do
