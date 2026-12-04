@@ -1723,10 +1723,30 @@
             <span class="font-medium truncate max-w-xs" title={@data.heat_path}>
               {display_name(@data.heat_path)}
             </span>
+            <span :if={@heat_device} class="badge badge-sm badge-secondary gap-1 capitalize">
+              {@heat_device} only
+              <button phx-click="clear_heat_device" class="opacity-70 hover:opacity-100">✕</button>
+            </span>
             <span :if={@heat_session} class="badge badge-sm badge-primary gap-1">
               one session
               <button phx-click="clear_heat_session" class="opacity-70 hover:opacity-100">✕</button>
             </span>
+          </div>
+
+          <div :if={(@data[:heat_devices] || []) != []} class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs text-base-content/60 shrink-0">Narrow to a device</span>
+            <button
+              :for={device <- @data[:heat_devices]}
+              phx-click="select_heat_device"
+              phx-value-device={device.device_type}
+              class={[
+                "btn btn-xs capitalize",
+                @heat_device == device.device_type && "btn-active btn-secondary"
+              ]}
+            >
+              {device.device_type}
+              <span class="opacity-60">{number(device.sessions)}</span>
+            </button>
           </div>
 
           <div :if={(@data[:heat_sessions] || []) != []} class="flex items-center gap-2 flex-wrap">

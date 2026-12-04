@@ -979,22 +979,45 @@ defmodule WebAnalytics.Analytics do
     end
   end
 
-  @doc "Sessions that visited `path`, to narrow a heatmap to one visit."
-  def sessions_for_page(f, path, limit \\ 40) do
+  @doc """
+  Sessions that visited `path`, to narrow a heatmap to one visit.
+
+  Narrowed to one device type when `device_type` is given, so the list only
+  ever offers sessions that the current device filter could actually show.
+  """
+  def sessions_for_page(f, path, limit \\ 40, device_type \\ nil) do
+    from([p, session: s] in pageviews_scope(f),
+      where: p.path == ^path,
+      group_by: [s.id, s.browser, s.device_type, s.country, s.city],
+      order_by: [desc: max(p.entered_at)],
+      limit: ^limit,
+      select: %{
+        session_id: s.id,
+        entered_at: max(p.entered_at),
+        browser: s.browser,
+        device_type: s.device_type,
+        country: s.country,
+        city: s.city
+      }
+    )
+    |> filter_heat_device(device_type)
+    |> Repo.all()
+  end
+
+  @doc """
+  Visit counts for `path`, by device type — mobile, tablet and desktop often
+  reflow a page completely differently, so a single blended heatmap can be
+  misleading. Lets the dashboard offer only the device types that actually
+  have traffic.
+  """
+  def heatmap_devices(f, path) do
     Repo.all(
       from [p, session: s] in pageviews_scope(f),
         where: p.path == ^path,
-        group_by: [s.id, s.browser, s.device_type, s.country, s.city],
-        order_by: [desc: max(p.entered_at)],
-        limit: ^limit,
-        select: %{
-          session_id: s.id,
-          entered_at: max(p.entered_at),
-          browser: s.browser,
-          device_type: s.device_type,
-          country: s.country,
-          city: s.city
-        }
+        where: not is_nil(s.device_type),
+        group_by: s.device_type,
+        order_by: [desc: count(s.id, :distinct)],
+        select: %{device_type: s.device_type, sessions: count(s.id, :distinct)}
     )
   end
 
@@ -1002,15 +1025,19 @@ defmodule WebAnalytics.Analytics do
   Cursor-movement density for `path`, bucketed into a grid of percent-of-
   viewport-width by percent-of-page-height cells (`heat_grid/0` per axis).
 
-  Narrowed to one visit when `session_id` is given.
+  Narrowed to one visit when `session_id` is given, or to one device type
+  when `device_type` is — mobile, tablet and desktop layouts for the same
+  path often differ completely, so blending them gives a grid that matches
+  no real visitor.
   """
-  def cursor_heatmap(f, path, session_id \\ nil) do
+  def cursor_heatmap(f, path, session_id \\ nil, device_type \\ nil) do
     from(c in cursor_points_scope(f),
       where: c.path == ^path,
       group_by: [c.bucket_x, c.bucket_y],
       select: %{x: c.bucket_x, y: c.bucket_y, count: sum(c.count)}
     )
     |> filter_heat_session(session_id)
+    |> filter_heat_device(device_type)
     |> Repo.all()
   end
 
@@ -1025,7 +1052,7 @@ defmodule WebAnalytics.Analytics do
   SQL — safe here because, unlike the `:name` click grouping, neither alias
   collides with a real column Postgres would resolve first.
   """
-  def click_heatmap(f, path, session_id \\ nil) do
+  def click_heatmap(f, path, session_id \\ nil, device_type \\ nil) do
     grid = CursorPoint.grid()
 
     from([e, session: s] in events_scope(f),
@@ -1062,6 +1089,7 @@ defmodule WebAnalytics.Analytics do
       }
     )
     |> filter_heat_session(session_id)
+    |> filter_heat_device(device_type)
     |> Repo.all()
   end
 
@@ -1090,6 +1118,14 @@ defmodule WebAnalytics.Analytics do
 
   defp filter_heat_session(query, session_id),
     do: where(query, [x], x.session_id == ^session_id)
+
+  # Shared by every heatmap query and `sessions_for_page/4` — all four join
+  # the session as `:session`, so this reads the same regardless of what the
+  # base row is.
+  defp filter_heat_device(query, nil), do: query
+
+  defp filter_heat_device(query, device_type),
+    do: where(query, [session: s], s.device_type == ^device_type)
 
   # -- events ---------------------------------------------------------------
 

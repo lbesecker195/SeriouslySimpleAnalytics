@@ -20,6 +20,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
   @click_groups ~w(name id class text selector tag)
   @location_levels ~w(country region county city)
   @flow_modes ~w(pages events)
+  @heat_devices ~w(desktop mobile tablet)
   @refresh_ms 5_000
 
   # The live tab gets its own clock. The general refresh is for a page whose
@@ -108,6 +109,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
       |> assign(:selected_page, params["page"])
       |> assign(:selected_event, params["event"])
       |> assign(:heat_session, heat_session(params["hsession"]))
+      |> assign(:heat_device, heat_device(params["hdevice"]))
       |> assign(:flow_mode, flow_mode(params["flow"]))
       |> assign(:metric, blank_to_nil(params["metric"]))
       |> assign(:grain, grain(params["grain"], params["range"]))
@@ -271,13 +273,20 @@ defmodule WebAnalyticsWeb.DashboardLive do
     {:noreply, push_patch(socket, to: path_for(socket, %{"page" => nil}))}
   end
 
-  # Clears the session narrowing too: a session picked for the previous page
-  # almost never visited the new one, and a heatmap silently empty because of
-  # a stale filter reads as broken rather than as "pick a session again".
+  # Clears the session and device narrowing too: a session or device picked
+  # for the previous page almost never matches the new one, and a heatmap
+  # silently empty because of a stale filter reads as broken rather than as
+  # "pick a session again".
   def handle_event("select_heat_page", %{"page" => page}, socket) do
     {:noreply,
      push_patch(socket,
-       to: path_for(socket, %{"page" => page, "tab" => "heatmap", "hsession" => nil})
+       to:
+         path_for(socket, %{
+           "page" => page,
+           "tab" => "heatmap",
+           "hsession" => nil,
+           "hdevice" => nil
+         })
      )}
   end
 
@@ -291,6 +300,18 @@ defmodule WebAnalyticsWeb.DashboardLive do
 
   def handle_event("clear_heat_session", _params, socket) do
     {:noreply, push_patch(socket, to: path_for(socket, %{"hsession" => nil}))}
+  end
+
+  # A toggle, like select_heat_session, and clears the session narrowing for
+  # the same reason select_heat_page does: a session picked under one device
+  # filter is not guaranteed to match the next one.
+  def handle_event("select_heat_device", %{"device" => device}, socket) do
+    next = if socket.assigns.heat_device == device, do: nil, else: device
+    {:noreply, push_patch(socket, to: path_for(socket, %{"hdevice" => next, "hsession" => nil}))}
+  end
+
+  def handle_event("clear_heat_device", _params, socket) do
+    {:noreply, push_patch(socket, to: path_for(socket, %{"hdevice" => nil}))}
   end
 
   # -- state ---------------------------------------------------------------
@@ -313,6 +334,9 @@ defmodule WebAnalyticsWeb.DashboardLive do
   end
 
   defp heat_session(_), do: nil
+
+  defp heat_device(value) when value in @heat_devices, do: value
+  defp heat_device(_), do: nil
 
   defp click_group(value) when value in @click_groups, do: String.to_existing_atom(value)
   defp click_group(_), do: :name
@@ -451,6 +475,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
       "page" => socket.assigns.selected_page,
       "event" => socket.assigns.selected_event,
       "hsession" => socket.assigns[:heat_session] && to_string(socket.assigns.heat_session),
+      "hdevice" => socket.assigns[:heat_device],
       # Omitted at its default, like every other control: a shared URL carrying
       # each default is longer and says less.
       "flow" => if(socket.assigns.flow_mode == "pages", do: nil, else: "events"),
@@ -671,9 +696,16 @@ defmodule WebAnalyticsWeb.DashboardLive do
       heat_pages: pages,
       heat_path: path,
       heat_dimensions: path && Analytics.page_dimensions(filters, path),
-      heat_sessions: path && Analytics.sessions_for_page(filters, path, 40),
-      cursor_heat: path && Analytics.cursor_heatmap(filters, path, assigns.heat_session),
-      click_heat: path && Analytics.click_heatmap(filters, path, assigns.heat_session)
+      heat_devices: path && Analytics.heatmap_devices(filters, path),
+      heat_sessions:
+        path &&
+          Analytics.sessions_for_page(filters, path, 40, assigns.heat_device),
+      cursor_heat:
+        path &&
+          Analytics.cursor_heatmap(filters, path, assigns.heat_session, assigns.heat_device),
+      click_heat:
+        path &&
+          Analytics.click_heatmap(filters, path, assigns.heat_session, assigns.heat_device)
     }
   end
 

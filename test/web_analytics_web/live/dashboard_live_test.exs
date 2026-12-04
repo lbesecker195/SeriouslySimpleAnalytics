@@ -766,4 +766,100 @@ defmodule WebAnalyticsWeb.DashboardLiveTest do
       assert :sys.get_state(live.pid).socket.assigns.heat_session == visit_a
     end
   end
+
+  describe "heatmap device narrowing" do
+    setup %{user: user} do
+      site = user_site_fixture(user, %{key: "heat-device-dash", name: "Heat Device Dashboard"})
+
+      mobile_ua =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " <>
+          "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+      {:ok, _desktop_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[0, 0]]),
+              click_event(%{"vx" => 0, "vy" => 0, "px" => 0, "py" => 0})
+            ],
+            token: "device-desktop"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, mobile_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 400, "vh" => 800, "ua" => mobile_ua}),
+              pageview_event(1, "/heat", %{"dh" => 1600}),
+              move_event(1, [[200, 200]]),
+              click_event(%{"vx" => 200, "vy" => 200, "px" => 200, "py" => 200})
+            ],
+            token: "device-mobile"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{site: site, mobile_visit: mobile_visit}
+    end
+
+    test "lists device types with how many sessions each had", %{conn: conn, site: site} do
+      {:ok, _live, html} = live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap")
+
+      assert html =~ ~s|phx-value-device="desktop"|
+      assert html =~ ~s|phx-value-device="mobile"|
+    end
+
+    test "picking a device narrows both grids, and clearing it widens them back", %{
+      conn: conn,
+      site: site
+    } do
+      {:ok, live, _html} = live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap")
+
+      samples = fn ->
+        data = :sys.get_state(live.pid).socket.assigns.data
+
+        Enum.sum(Enum.map(data.cursor_heat, & &1.count)) +
+          Enum.sum(Enum.map(data.click_heat, & &1.count))
+      end
+
+      before_narrowing = samples.()
+
+      live
+      |> element(~s|button[phx-click="select_heat_device"][phx-value-device="mobile"]|)
+      |> render_click()
+
+      assert render(live) =~ "mobile only"
+      assert samples.() < before_narrowing
+
+      live |> element(~s|button[phx-click="clear_heat_device"]|) |> render_click()
+
+      refute render(live) =~ "mobile only"
+      assert samples.() == before_narrowing
+    end
+
+    test "picking a device also clears a session narrowing, since it may not match", %{
+      conn: conn,
+      site: site,
+      mobile_visit: mobile_visit
+    } do
+      {:ok, live, _html} =
+        live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap&hsession=#{mobile_visit}")
+
+      assert :sys.get_state(live.pid).socket.assigns.heat_session == mobile_visit
+
+      live
+      |> element(~s|button[phx-click="select_heat_device"][phx-value-device="desktop"]|)
+      |> render_click()
+
+      assert :sys.get_state(live.pid).socket.assigns.heat_session == nil
+    end
+  end
 end

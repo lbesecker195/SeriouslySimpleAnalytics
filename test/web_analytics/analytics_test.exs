@@ -1235,4 +1235,70 @@ defmodule WebAnalytics.AnalyticsTest do
       assert Enum.all?(Analytics.click_heatmap(f, "/heat"), &(&1.x in 0..19 and &1.y in 0..19))
     end
   end
+
+  describe "heatmaps, broken down by device type" do
+    setup do
+      site = site_fixture(%{key: "heat-device"})
+
+      mobile_ua =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " <>
+          "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+      {:ok, desktop_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[0, 0]]),
+              click_event(%{"vx" => 0, "vy" => 0, "px" => 0, "py" => 0})
+            ],
+            token: "device-desktop"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, mobile_visit} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 400, "vh" => 800, "ua" => mobile_ua}),
+              pageview_event(1, "/heat", %{"dh" => 1600}),
+              move_event(1, [[200, 200]]),
+              click_event(%{"vx" => 200, "vy" => 200, "px" => 200, "py" => 200})
+            ],
+            token: "device-mobile"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{
+        f: Analytics.filters(site.id, %{range: "24h"}),
+        desktop_visit: desktop_visit,
+        mobile_visit: mobile_visit
+      }
+    end
+
+    test "counts sessions on a page by device type", %{f: f} do
+      counts = f |> Analytics.heatmap_devices("/heat") |> Map.new(&{&1.device_type, &1.sessions})
+      assert counts == %{"desktop" => 1, "mobile" => 1}
+    end
+
+    test "narrows the session list to one device type", %{f: f, mobile_visit: mobile_visit} do
+      assert [%{session_id: ^mobile_visit}] =
+               Analytics.sessions_for_page(f, "/heat", 40, "mobile")
+    end
+
+    test "narrows the cursor heatmap to one device type", %{f: f} do
+      assert [%{count: 1}] = Analytics.cursor_heatmap(f, "/heat", nil, "mobile")
+    end
+
+    test "narrows the click heatmap to one device type", %{f: f} do
+      assert [%{count: 1}] = Analytics.click_heatmap(f, "/heat", nil, "mobile")
+    end
+  end
 end
