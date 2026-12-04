@@ -2104,6 +2104,55 @@
         primary_key={:kept}
         secondary_key={:filtered}
       />
+
+      <%!-- Every one of them, not a sample: a count next to a rule is a claim,
+      and the only way to check a claim is against the rows it describes. --%>
+      <div class="rounded-box bg-base-100 border border-base-300">
+        <div class="px-4 py-3 border-b border-base-300 flex items-baseline justify-between">
+          <h2 class="text-sm font-medium">Every session held back</h2>
+          <span class="text-xs text-base-content/50">
+            {number(length(@data[:anomalous_sessions] || []))} session(s)
+          </span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="table table-sm">
+            <thead>
+              <tr>
+                <th>Started</th>
+                <th>Entry</th>
+                <th class="text-right">Pages</th>
+                <th class="text-right">Dwell</th>
+                <th class="text-right">Active</th>
+                <th>Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={session <- @data[:anomalous_sessions] || []} class="hover">
+                <td class="whitespace-nowrap text-xs">{relative(session.started_at)}</td>
+                <td class="max-w-[10rem] truncate" title={session.entry_path}>
+                  {display_name(session.entry_path)}
+                </td>
+                <td class="text-right tabular-nums">{number(session.pageview_count)}</td>
+                <td class="text-right tabular-nums">{duration(session.dwell_ms)}</td>
+                <td class="text-right tabular-nums">{duration(session.active_ms)}</td>
+                <td class="max-w-[16rem]">
+                  <span
+                    :for={reason <- session.anomaly_reasons}
+                    class="badge badge-sm badge-warning badge-outline mr-1 mb-1"
+                  >
+                    {Map.get(@anomaly_labels, reason, reason)}
+                  </span>
+                </td>
+              </tr>
+              <tr :if={(@data[:anomalous_sessions] || []) == []}>
+                <td colspan="6" class="text-center py-8 text-base-content/50">
+                  Nothing has been held back in this range.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
     <!-- ============================= CRAWLERS ============================ -->
     <div :if={@tab == "crawlers"} class="space-y-6">
