@@ -495,4 +495,62 @@ defmodule WebAnalytics.IngestTest do
       assert pageview.lcp_ms == nil
     end
   end
+
+  describe "cursor heatmap points" do
+    test "buckets samples into a grid, aggregated per pageview", %{site: site} do
+      id =
+        submit(site, [
+          init_event(%{"vw" => 1000, "vh" => 500}),
+          pageview_event(1, "/heat", %{"dh" => 2000}),
+          move_event(1, [[0, 0], [10, 10], [990, 1990]])
+        ])
+
+      points =
+        Repo.all(
+          from c in WebAnalytics.Tracking.CursorPoint,
+            where: c.session_id == ^id,
+            order_by: [c.bucket_x, c.bucket_y]
+        )
+
+      assert [
+               %{bucket_x: 0, bucket_y: 0, count: 2, path: "/heat"},
+               %{bucket_x: 19, bucket_y: 19, count: 1, path: "/heat"}
+             ] = points
+    end
+
+    test "accumulates density for the same cell across separate beacons", %{site: site} do
+      token = "cursor-token"
+
+      submit(
+        site,
+        [init_event(%{"vw" => 1000, "vh" => 500}), pageview_event(1, "/heat", %{"dh" => 2000})],
+        token: token
+      )
+
+      submit(site, [move_event(1, [[5, 5]])], token: token)
+      id = submit(site, [move_event(1, [[6, 6]])], token: token)
+
+      assert [%{bucket_x: 0, bucket_y: 0, count: 2}] =
+               Repo.all(from c in WebAnalytics.Tracking.CursorPoint, where: c.session_id == ^id)
+    end
+
+    test "drops samples when the browser never reported a viewport width", %{site: site} do
+      id = submit(site, [pageview_event(1, "/heat", %{"dh" => 2000}), move_event(1, [[5, 5]])])
+
+      assert Repo.all(from c in WebAnalytics.Tracking.CursorPoint, where: c.session_id == ^id) ==
+               []
+    end
+
+    test "drops malformed or out-of-range points instead of failing the batch", %{site: site} do
+      id =
+        submit(site, [
+          init_event(%{"vw" => 1000, "vh" => 500}),
+          pageview_event(1, "/heat", %{"dh" => 2000}),
+          move_event(1, [[5, 5], ["nope", 5], [-1, 5], [5]])
+        ])
+
+      assert [%{bucket_x: 0, bucket_y: 0, count: 1}] =
+               Repo.all(from c in WebAnalytics.Tracking.CursorPoint, where: c.session_id == ^id)
+    end
+  end
 end

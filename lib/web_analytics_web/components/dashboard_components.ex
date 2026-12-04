@@ -663,6 +663,108 @@ defmodule WebAnalyticsWeb.DashboardComponents do
 
   def svg_width, do: @svg_width
 
+  # -- heat grid -------------------------------------------------------------
+
+  attr :title, :string, required: true
+  attr :subtitle, :string, default: nil
+  attr :points, :list, required: true, doc: "sparse %{x, y, count} cells, 0-indexed"
+  attr :grid, :integer, required: true
+  attr :hue, :string, default: "primary", values: ["primary", "info"]
+  attr :aspect_ratio, :any, default: nil, doc: "viewport_w / doc_height, from page_dimensions/2"
+  attr :empty, :string, default: "No data yet"
+
+  @doc """
+  A density grid for one heatmap layer: cursor movement or clicks, aggregate or
+  narrowed to a single session.
+
+  Every cell renders, not just the ones with samples, so a quiet half of the
+  page reads as measured-and-empty rather than as missing. Shape follows the
+  page it describes — `aspect_ratio` comes from the page's own viewport width
+  and document height — clamped so a very long page still renders as a grid
+  rather than a sliver.
+  """
+  def heat_grid(assigns) do
+    max = assigns.points |> Enum.map(& &1.count) |> Enum.max(fn -> 0 end)
+    lookup = Map.new(assigns.points, fn p -> {{p.x, p.y}, p.count} end)
+    cells = for y <- 0..(assigns.grid - 1), x <- 0..(assigns.grid - 1), do: {x, y}
+
+    assigns =
+      assigns
+      |> assign(:max, max)
+      |> assign(:lookup, lookup)
+      |> assign(:cells, cells)
+      |> assign(:ratio, clamp_aspect(assigns.aspect_ratio))
+
+    ~H"""
+    <div class="rounded-box bg-base-100 border border-base-300 p-4 space-y-3">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <div class="font-medium text-sm">{@title}</div>
+          <div :if={@subtitle} class="text-xs text-base-content/60">{@subtitle}</div>
+        </div>
+        <.heat_legend :if={@max > 0} hue={@hue} />
+      </div>
+
+      <div :if={@max == 0} class="py-12 text-center text-sm text-base-content/50">
+        {@empty}
+      </div>
+
+      <div
+        :if={@max > 0}
+        class="grid gap-px rounded overflow-hidden border border-base-300/60"
+        style={"grid-template-columns: repeat(#{@grid}, minmax(0, 1fr)); aspect-ratio: #{@ratio};"}
+      >
+        <div
+          :for={{x, y} <- @cells}
+          style={cell_style(Map.get(@lookup, {x, y}, 0), @max, @hue)}
+          title={cell_title(Map.get(@lookup, {x, y}, 0))}
+        />
+      </div>
+    </div>
+    """
+  end
+
+  attr :hue, :string, required: true
+
+  defp heat_legend(assigns) do
+    ~H"""
+    <div class="flex items-center gap-2 text-[11px] text-base-content/50 shrink-0">
+      <span>Low</span>
+      <div
+        class="h-2 w-16 rounded-full"
+        style={"background: linear-gradient(to right, #{hue_color(@hue, 6)}, #{hue_color(@hue, 100)});"}
+      />
+      <span>High</span>
+    </div>
+    """
+  end
+
+  # Clamped so a page several screens tall still draws as a grid instead of a
+  # sliver a few pixels wide — the point is "roughly where", not a ruler.
+  defp clamp_aspect(nil), do: 1
+  defp clamp_aspect(ratio) when ratio <= 0, do: 1
+  defp clamp_aspect(ratio), do: ratio |> max(0.2) |> min(3)
+
+  defp cell_style(0, _max, _hue), do: "background-color: var(--color-base-200);"
+
+  defp cell_style(count, max, hue) do
+    # A floor keeps the faintest non-empty cell visible against the grid's own
+    # base rather than disappearing into it.
+    intensity = 12 + round(count * 88 / max)
+    "background-color: #{hue_color(hue, intensity)};"
+  end
+
+  defp cell_title(0), do: nil
+  defp cell_title(1), do: "1 sample"
+  defp cell_title(count), do: "#{number(count)} samples"
+
+  # `hue` only ever comes from this module's own templates (never user input),
+  # but the lookup still guards against an unknown token reaching CSS.
+  defp hue_color(hue, percent) do
+    token = if hue == "info", do: "--color-info", else: "--color-primary"
+    "color-mix(in oklab, var(--color-base-100) #{100 - percent}%, var(#{token}) #{percent}%)"
+  end
+
   # -- anomaly badge -------------------------------------------------------
 
   attr :series, :list, required: true, doc: "one entry per bucket, oldest first"
