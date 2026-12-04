@@ -119,6 +119,7 @@ defmodule WebAnalytics.Ingest.Normalizer do
       "pv" -> wrap(pageview_event(event, at))
       "tick" -> wrap(tick_event(event, at))
       "click" -> wrap(click_event(event, at))
+      "move" -> wrap(move_event(event, at))
       "event" -> wrap(custom_event(event, at))
       "form" -> wrap(form_event(event, at, settings))
       "end" -> [end_event(event, at)]
@@ -326,6 +327,44 @@ defmodule WebAnalytics.Ingest.Normalizer do
       meta: %{}
     }
   end
+
+  # -- cursor movement -------------------------------------------------------
+
+  @max_move_points 400
+  # Comfortably past any real viewport or document, which is the point: a
+  # coordinate beyond this is corrupt or hostile, not just a wide screen.
+  @max_coordinate 100_000
+
+  defp move_event(event, at) do
+    case integer(event["pv"]) do
+      seq when is_integer(seq) and seq > 0 ->
+        %{kind: :move, at: at, pageview_seq: seq, points: move_points(event["pts"])}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp move_points(points) when is_list(points) do
+    points
+    |> Enum.take(@max_move_points)
+    |> Enum.flat_map(&move_point/1)
+  end
+
+  defp move_points(_), do: []
+
+  defp move_point([x, y]) do
+    with x when is_integer(x) <- integer(x),
+         y when is_integer(y) <- integer(y),
+         true <- x >= 0 and x <= @max_coordinate,
+         true <- y >= 0 and y <= @max_coordinate do
+      [{x, y}]
+    else
+      _ -> []
+    end
+  end
+
+  defp move_point(_), do: []
 
   # A first-class custom event, for callers that are not a browser.
   #

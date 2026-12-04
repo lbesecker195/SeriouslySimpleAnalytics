@@ -11,6 +11,7 @@ defmodule WebAnalytics.Ingest.Processor do
   import Ecto.Query
 
   alias WebAnalytics.Repo
+  alias WebAnalytics.Tracking.CursorPoint
   alias WebAnalytics.Tracking.Event
   alias WebAnalytics.Tracking.FormCapture
   alias WebAnalytics.Tracking.Pageview
@@ -29,6 +30,7 @@ defmodule WebAnalytics.Ingest.Processor do
       apply_pageview_metrics(plan, session_id, pageview_ids)
       insert_events(plan, session_id, pageview_ids)
       insert_forms(plan, session_id, pageview_ids)
+      insert_cursor_points(plan, session_id, pageview_ids)
       apply_session_metrics(plan, session_id)
       session_id
     end)
@@ -59,6 +61,7 @@ defmodule WebAnalytics.Ingest.Processor do
       auto_pageviews: [],
       pv_metrics: %{},
       clicks: [],
+      moves: [],
       forms: [],
       ended_at: nil,
       session: %{
@@ -164,6 +167,14 @@ defmodule WebAnalytics.Ingest.Processor do
         outbound: session.outbound + if(event.outbound, do: 1, else: 0)
     })
     |> update_pv_metrics(seq, fn metrics -> %{metrics | clicks: metrics.clicks + 1} end)
+  end
+
+  # Kept raw until the transaction has a session and pageview ids to bucket
+  # against — see insert_cursor_points/3. Nothing in the session or
+  # per-pageview rollups needs to know about these, so there is no counter to
+  # bump here the way clicks bump session.clicks.
+  defp merge_event(plan, %{kind: :move} = event) do
+    Map.put(plan, :moves, [event | plan.moves])
   end
 
   defp merge_event(plan, %{kind: :form} = event) do
@@ -818,11 +829,131 @@ defmodule WebAnalytics.Ingest.Processor do
     :ok
   end
 
-  # Clicks can reference a pageview opened in an earlier batch, so anything not
-  # written by this flush is looked up once and memoised for the rest of it.
+  # -- cursor points ---------------------------------------------------------
+
+  defp insert_cursor_points(%{moves: []}, _session_id, _pageview_ids), do: :ok
+
+  defp insert_cursor_points(plan, session_id, pageview_ids) do
+    viewport_w = session_viewport_w(plan, session_id)
+
+    # Without a width there is nothing to bucket x against — rather than
+    # guess, these samples are dropped. A browser that cannot report its own
+    # viewport is rare, and wrong would be worse than missing.
+    if is_integer(viewport_w) and viewport_w > 0 do
+      write_cursor_points(plan, session_id, pageview_ids, viewport_w)
+    end
+
+    :ok
+  end
+
+  defp write_cursor_points(plan, session_id, pageview_ids, viewport_w) do
+    resolver = pageview_resolver(plan, session_id, pageview_ids)
+    now = DateTime.utc_now()
+
+    moves_with_pv =
+      plan.moves
+      |> Enum.reverse()
+      |> Enum.map(&{&1, resolver.(&1.pageview_seq)})
+      |> Enum.reject(fn {_move, pv} -> is_nil(pv) end)
+
+    heights = doc_heights(plan, moves_with_pv)
+
+    entries =
+      moves_with_pv
+      |> Enum.reduce(%{}, fn {move, pv}, acc ->
+        case Map.get(heights, pv.id) do
+          height when is_integer(height) and height > 0 and is_binary(pv.path) ->
+            Enum.reduce(move.points, acc, fn {x, y}, acc ->
+              key = {pv.id, bucket(x, viewport_w), bucket(y, height), pv.path}
+              Map.update(acc, key, 1, &(&1 + 1))
+            end)
+
+          _ ->
+            acc
+        end
+      end)
+      |> Enum.map(fn {{pageview_id, bx, by, path}, count} ->
+        %{
+          site_id: plan.site_id,
+          session_id: session_id,
+          pageview_id: pageview_id,
+          path: path,
+          bucket_x: bx,
+          bucket_y: by,
+          count: count,
+          inserted_at: now,
+          updated_at: now
+        }
+      end)
+
+    if entries != [] do
+      Repo.insert_all(CursorPoint, entries,
+        conflict_target: [:pageview_id, :bucket_x, :bucket_y],
+        on_conflict: cursor_point_on_conflict()
+      )
+    end
+  end
+
+  # One height per pageview id actually referenced, preferring what this
+  # batch already knows — a tick or pageview event's own doc height — before
+  # asking the database. Only a beacon carrying nothing but a reload's
+  # leftover moves, with no tick in between, ever reaches the query.
+  defp doc_heights(plan, moves_with_pv) do
+    Enum.reduce(moves_with_pv, %{}, fn {move, pv}, acc ->
+      if Map.has_key?(acc, pv.id) do
+        acc
+      else
+        height =
+          Map.get(plan.pv_metrics, move.pageview_seq, %{})[:doc_height] ||
+            get_in(plan.pageviews, [move.pageview_seq, :doc_height]) ||
+            fetch_doc_height(pv.id)
+
+        Map.put(acc, pv.id, height)
+      end
+    end)
+  end
+
+  defp fetch_doc_height(pageview_id) do
+    Repo.one(from p in Pageview, where: p.id == ^pageview_id, select: p.doc_height)
+  end
+
+  # The session's own init carries it when this batch is the one that
+  # reported it; every later batch in the same visit reads back what was
+  # already stored, rather than assuming a resize never happened.
+  defp session_viewport_w(%{init: %{viewport_w: w}}, _session_id) when is_integer(w) and w > 0,
+    do: w
+
+  defp session_viewport_w(_plan, session_id) do
+    Repo.one(from s in Session, where: s.id == ^session_id, select: s.viewport_w)
+  end
+
+  defp bucket(value, span) do
+    value
+    |> Kernel./(span)
+    |> Kernel.*(CursorPoint.grid())
+    |> Float.floor()
+    |> trunc()
+    |> max(0)
+    |> min(CursorPoint.grid() - 1)
+  end
+
+  defp cursor_point_on_conflict do
+    from(c in CursorPoint,
+      update: [
+        set: [
+          count: fragment("? + EXCLUDED.count", c.count),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
+  end
+
+  # Clicks, moves and forms can all reference a pageview opened in an earlier
+  # batch, so anything not written by this flush is looked up once and
+  # memoised for the rest of it.
   defp pageview_resolver(plan, session_id, pageview_ids) do
     needed =
-      (plan.clicks ++ plan.forms)
+      (plan.clicks ++ plan.forms ++ plan.moves)
       |> Enum.map(& &1.pageview_seq)
       |> Enum.reject(&(is_nil(&1) or &1 == :auto))
       |> Enum.uniq()

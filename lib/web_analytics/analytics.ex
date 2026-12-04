@@ -11,6 +11,7 @@ defmodule WebAnalytics.Analytics do
   import Ecto.Query
 
   alias WebAnalytics.Repo
+  alias WebAnalytics.Tracking.CursorPoint
   alias WebAnalytics.Tracking.Event
   alias WebAnalytics.Tracking.FormCapture
   alias WebAnalytics.Tracking.Pageview
@@ -924,6 +925,171 @@ defmodule WebAnalytics.Analytics do
         select: %{name: e.type, count: count(e.id)}
     )
   end
+
+  # -- heatmaps --------------------------------------------------------------
+  #
+  # Two layers, one grid. Cursor density is pre-bucketed at ingest time into
+  # its own table (see WebAnalytics.Ingest.Processor), so the aggregate query
+  # is a plain GROUP BY SUM. Click density reuses the position every click
+  # already carries on `events` — bucketed here, at read time, rather than
+  # stored a second time.
+
+  @doc "Buckets per axis for both heatmap layers."
+  def heat_grid, do: CursorPoint.grid()
+
+  @doc """
+  Pages with at least one view, by path.
+
+  Always by path, never by title, regardless of the dashboard's title/path
+  grouping control: a heatmap is keyed by the URL a sample happened on, and a
+  title shared by several paths would merge their grids into one nonsensical
+  one.
+  """
+  def heatmap_pages(f, limit \\ 50) do
+    Repo.all(
+      from p in pageviews_scope(f),
+        where: not is_nil(p.path),
+        group_by: p.path,
+        order_by: [desc: count(p.id)],
+        limit: ^limit,
+        select: %{path: p.path, views: count(p.id)}
+    )
+  end
+
+  @doc """
+  Typical viewport width and page height for `path`, so the grid's aspect
+  ratio says something about the page rather than defaulting to a square.
+  `nil` when nothing in range reported both.
+  """
+  def page_dimensions(f, path) do
+    row =
+      Repo.one(
+        from [p, session: s] in pageviews_scope(f),
+          where: p.path == ^path,
+          where: not is_nil(p.doc_height) and not is_nil(s.viewport_w) and s.viewport_w > 0,
+          select: %{viewport_w: avg(s.viewport_w), doc_height: avg(p.doc_height)}
+      )
+
+    case row do
+      %{viewport_w: w, doc_height: h} when not is_nil(w) and not is_nil(h) ->
+        %{viewport_w: to_number(w), doc_height: to_number(h)}
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc "Sessions that visited `path`, to narrow a heatmap to one visit."
+  def sessions_for_page(f, path, limit \\ 40) do
+    Repo.all(
+      from [p, session: s] in pageviews_scope(f),
+        where: p.path == ^path,
+        group_by: [s.id, s.browser, s.device_type, s.country, s.city],
+        order_by: [desc: max(p.entered_at)],
+        limit: ^limit,
+        select: %{
+          session_id: s.id,
+          entered_at: max(p.entered_at),
+          browser: s.browser,
+          device_type: s.device_type,
+          country: s.country,
+          city: s.city
+        }
+    )
+  end
+
+  @doc """
+  Cursor-movement density for `path`, bucketed into a grid of percent-of-
+  viewport-width by percent-of-page-height cells (`heat_grid/0` per axis).
+
+  Narrowed to one visit when `session_id` is given.
+  """
+  def cursor_heatmap(f, path, session_id \\ nil) do
+    from(c in cursor_points_scope(f),
+      where: c.path == ^path,
+      group_by: [c.bucket_x, c.bucket_y],
+      select: %{x: c.bucket_x, y: c.bucket_y, count: sum(c.count)}
+    )
+    |> filter_heat_session(session_id)
+    |> Repo.all()
+  end
+
+  @doc """
+  Click density for `path`, on the same grid `cursor_heatmap/3` uses, so the
+  two layers line up when drawn together.
+
+  `width_bucket` returns 1..grid for a value inside [low, high) and grid+1 at
+  the upper bound itself, so 1 is subtracted and the result reclamped to the
+  same 0..grid-1 index the cursor side stores. `selected_as/2` names each
+  fragment once so `group_by` can refer back to it instead of repeating the
+  SQL — safe here because, unlike the `:name` click grouping, neither alias
+  collides with a real column Postgres would resolve first.
+  """
+  def click_heatmap(f, path, session_id \\ nil) do
+    grid = CursorPoint.grid()
+
+    from([e, session: s] in events_scope(f),
+      join: pv in assoc(e, :pageview),
+      where: e.type != "custom",
+      where: e.path == ^path,
+      where: not is_nil(e.viewport_x) and not is_nil(e.page_y),
+      where: s.viewport_w > 0 and pv.doc_height > 0,
+      group_by: [selected_as(:bucket_x), selected_as(:bucket_y)],
+      select: %{
+        x:
+          selected_as(
+            fragment(
+              "LEAST(GREATEST(width_bucket(?, 0, ?, ?) - 1, 0), ?)",
+              e.viewport_x,
+              s.viewport_w,
+              ^grid,
+              ^(grid - 1)
+            ),
+            :bucket_x
+          ),
+        y:
+          selected_as(
+            fragment(
+              "LEAST(GREATEST(width_bucket(?, 0, ?, ?) - 1, 0), ?)",
+              e.page_y,
+              pv.doc_height,
+              ^grid,
+              ^(grid - 1)
+            ),
+            :bucket_y
+          ),
+        count: count(e.id)
+      }
+    )
+    |> filter_heat_session(session_id)
+    |> Repo.all()
+  end
+
+  defp cursor_points_scope(f) do
+    from(c in CursorPoint,
+      join: s in assoc(c, :session),
+      as: :session,
+      where: c.site_id == ^f.site_id,
+      where: s.started_at >= ^f.from and s.started_at < ^f.to
+    )
+    |> filter_joined_anomalies(f)
+    |> filter_joined_crawlers(f)
+    |> filter_joined_dwell(f)
+    |> filter_joined_origins(f)
+    |> filter_joined_sessions(f)
+    |> filter_joined_project(f)
+    |> filter_joined_host(f)
+    |> filter_joined_user(f)
+  end
+
+  # Shared by both layers. The first binding is `c` on one side and `e` on
+  # the other, but a bare variable name in a binding spec refers to whatever
+  # sits at that position — it does not have to be called `c` or `e` to reach
+  # the `session_id` column both schemas have.
+  defp filter_heat_session(query, nil), do: query
+
+  defp filter_heat_session(query, session_id),
+    do: where(query, [x], x.session_id == ^session_id)
 
   # -- events ---------------------------------------------------------------
 

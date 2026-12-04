@@ -666,4 +666,104 @@ defmodule WebAnalyticsWeb.DashboardLiveTest do
       )
     end
   end
+
+  describe "heatmap" do
+    setup %{user: user} do
+      site = user_site_fixture(user, %{key: "heat-dash", name: "Heat Dashboard"})
+
+      {:ok, visit_a} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[0, 0], [10, 10]]),
+              click_event(%{"vx" => 0, "vy" => 0, "px" => 0, "py" => 0})
+            ],
+            token: "heat-a"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, _visit_b} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{"vw" => 1000, "vh" => 500}),
+              pageview_event(1, "/heat", %{"dh" => 2000}),
+              move_event(1, [[500, 1000]]),
+              click_event(%{"vx" => 500, "vy" => 500, "px" => 500, "py" => 1000})
+            ],
+            token: "heat-b"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{site: site, visit_a: visit_a}
+    end
+
+    test "lists the page and draws both grids from aggregate data", %{conn: conn, site: site} do
+      {:ok, _live, html} = live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap")
+
+      assert html =~ "Cursor movement"
+      assert html =~ "Clicks"
+      assert html =~ ~s|phx-value-page="/heat"|
+      assert html =~ "2 samples"
+    end
+
+    test "a site with no pageviews yet shows the empty state", %{conn: conn, user: user} do
+      empty_site = user_site_fixture(user, %{key: "heat-empty", name: "Empty"})
+      {:ok, _live, html} = live(conn, ~p"/dashboard?site=#{empty_site.key}&range=24h&tab=heatmap")
+
+      assert html =~ "No pages with views in this range yet"
+    end
+
+    test "picking a session narrows both grids, and clearing it widens them back", %{
+      conn: conn,
+      site: site,
+      visit_a: visit_a
+    } do
+      {:ok, live, _html} = live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap")
+
+      samples = fn ->
+        data = :sys.get_state(live.pid).socket.assigns.data
+
+        Enum.sum(Enum.map(data.cursor_heat, & &1.count)) +
+          Enum.sum(Enum.map(data.click_heat, & &1.count))
+      end
+
+      before_narrowing = samples.()
+
+      live
+      |> element(~s|button[phx-click="select_heat_session"][phx-value-session="#{visit_a}"]|)
+      |> render_click()
+
+      assert render(live) =~ "one session"
+      assert samples.() < before_narrowing
+
+      live |> element(~s|button[phx-click="clear_heat_session"]|) |> render_click()
+
+      refute render(live) =~ "one session"
+      assert samples.() == before_narrowing
+    end
+
+    test "the session narrowing is in the URL, so the view is shareable", %{
+      conn: conn,
+      site: site,
+      visit_a: visit_a
+    } do
+      {:ok, live, _html} = live(conn, ~p"/dashboard?site=#{site.key}&range=24h&tab=heatmap")
+
+      live
+      |> element(~s|button[phx-click="select_heat_session"][phx-value-session="#{visit_a}"]|)
+      |> render_click()
+
+      assert_patch(live)
+      assert :sys.get_state(live.pid).socket.assigns.heat_session == visit_a
+    end
+  end
 end

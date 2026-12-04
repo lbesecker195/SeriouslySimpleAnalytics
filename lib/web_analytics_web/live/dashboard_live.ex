@@ -16,7 +16,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
   alias WebAnalytics.Ingest.Crawler
   alias WebAnalytics.Sites
 
-  @tabs ~w(live overview users pages events metrics flow locations clicks forms sessions anomalies crawlers coverage)
+  @tabs ~w(live overview users pages events metrics flow locations clicks forms sessions anomalies crawlers coverage heatmap)
   @click_groups ~w(name id class text selector tag)
   @location_levels ~w(country region county city)
   @flow_modes ~w(pages events)
@@ -107,6 +107,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
       |> assign(:location_level, location_level(params["loc"]))
       |> assign(:selected_page, params["page"])
       |> assign(:selected_event, params["event"])
+      |> assign(:heat_session, heat_session(params["hsession"]))
       |> assign(:flow_mode, flow_mode(params["flow"]))
       |> assign(:metric, blank_to_nil(params["metric"]))
       |> assign(:grain, grain(params["grain"], params["range"]))
@@ -270,6 +271,28 @@ defmodule WebAnalyticsWeb.DashboardLive do
     {:noreply, push_patch(socket, to: path_for(socket, %{"page" => nil}))}
   end
 
+  # Clears the session narrowing too: a session picked for the previous page
+  # almost never visited the new one, and a heatmap silently empty because of
+  # a stale filter reads as broken rather than as "pick a session again".
+  def handle_event("select_heat_page", %{"page" => page}, socket) do
+    {:noreply,
+     push_patch(socket,
+       to: path_for(socket, %{"page" => page, "tab" => "heatmap", "hsession" => nil})
+     )}
+  end
+
+  # A toggle, like select_domain/select_user: the row for the session already
+  # narrowed to is how a reader gets back to everyone on the page.
+  def handle_event("select_heat_session", %{"session" => id}, socket) do
+    id = String.to_integer(id)
+    next = if socket.assigns.heat_session == id, do: nil, else: id
+    {:noreply, push_patch(socket, to: path_for(socket, %{"hsession" => next}))}
+  end
+
+  def handle_event("clear_heat_session", _params, socket) do
+    {:noreply, push_patch(socket, to: path_for(socket, %{"hsession" => nil}))}
+  end
+
   # -- state ---------------------------------------------------------------
 
   defp resolve_site([], _key), do: nil
@@ -281,6 +304,15 @@ defmodule WebAnalyticsWeb.DashboardLive do
 
   defp tab(value) when value in @tabs, do: value
   defp tab(_), do: "overview"
+
+  defp heat_session(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {id, ""} when id > 0 -> id
+      _ -> nil
+    end
+  end
+
+  defp heat_session(_), do: nil
 
   defp click_group(value) when value in @click_groups, do: String.to_existing_atom(value)
   defp click_group(_), do: :name
@@ -418,6 +450,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
       "project" => socket.assigns.filters && socket.assigns.filters.project,
       "page" => socket.assigns.selected_page,
       "event" => socket.assigns.selected_event,
+      "hsession" => socket.assigns[:heat_session] && to_string(socket.assigns.heat_session),
       # Omitted at its default, like every other control: a shared URL carrying
       # each default is longer and says less.
       "flow" => if(socket.assigns.flow_mode == "pages", do: nil, else: "events"),
@@ -627,6 +660,20 @@ defmodule WebAnalyticsWeb.DashboardLive do
       tag_coverage: Analytics.tag_coverage(filters),
       untagged_pages: Analytics.untagged_pages(filters),
       untagged_clients: Analytics.untagged_clients(filters)
+    }
+  end
+
+  defp tab_data("heatmap", filters, assigns) do
+    pages = Analytics.heatmap_pages(filters, 50)
+    path = assigns.selected_page || (pages != [] && List.first(pages).path)
+
+    %{
+      heat_pages: pages,
+      heat_path: path,
+      heat_dimensions: path && Analytics.page_dimensions(filters, path),
+      heat_sessions: path && Analytics.sessions_for_page(filters, path, 40),
+      cursor_heat: path && Analytics.cursor_heatmap(filters, path, assigns.heat_session),
+      click_heat: path && Analytics.click_heatmap(filters, path, assigns.heat_session)
     }
   end
 

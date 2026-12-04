@@ -112,5 +112,9 @@ defmodule WebAnalytics.Fixtures do
     )
   end
 
+  def move_event(pv_seq, points, overrides \\ %{}) do
+    Map.merge(%{"n" => "move", "t" => 1_000_000, "pv" => pv_seq, "pts" => points}, overrides)
+  end
+
   def user_agent, do: @ua
 end

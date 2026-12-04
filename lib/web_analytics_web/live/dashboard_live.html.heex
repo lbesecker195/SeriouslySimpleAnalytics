@@ -1705,6 +1705,82 @@
         </table>
       </div>
     </div>
+    <!-- ============================== HEATMAP ============================= -->
+    <div :if={@tab == "heatmap"} class="space-y-4">
+      <div class="grid md:grid-cols-[minmax(0,16rem)_1fr] gap-4">
+        <.bar_list
+          title="Pages"
+          rows={@data[:heat_pages] || []}
+          name_key={:path}
+          value_key={:views}
+          click="select_heat_page"
+          empty="No pageviews yet"
+        />
+
+        <div class="space-y-4 min-w-0">
+          <div :if={@data[:heat_path]} class="flex items-center gap-2 text-sm flex-wrap">
+            <span class="text-base-content/60">Showing</span>
+            <span class="font-medium truncate max-w-xs" title={@data.heat_path}>
+              {display_name(@data.heat_path)}
+            </span>
+            <span :if={@heat_session} class="badge badge-sm badge-primary gap-1">
+              one session
+              <button phx-click="clear_heat_session" class="opacity-70 hover:opacity-100">✕</button>
+            </span>
+          </div>
+
+          <div :if={(@data[:heat_sessions] || []) != []} class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs text-base-content/60 shrink-0">Narrow to a session</span>
+            <button
+              :for={session <- @data[:heat_sessions]}
+              phx-click="select_heat_session"
+              phx-value-session={session.session_id}
+              class={[
+                "btn btn-xs",
+                @heat_session == session.session_id && "btn-active btn-primary"
+              ]}
+              title={"#{display_name(session.browser)} · #{display_name(session.device_type)}"}
+            >
+              {display_name(session.country)}
+              <span class="opacity-60">{relative(session.entered_at)}</span>
+            </button>
+          </div>
+
+          <div :if={@data[:heat_path]} class="grid md:grid-cols-2 gap-4">
+            <% ratio =
+              case @data[:heat_dimensions] do
+                %{viewport_w: w, doc_height: h} when h > 0 -> w / h
+                _ -> nil
+              end %>
+            <.heat_grid
+              title="Cursor movement"
+              subtitle="Where the pointer spent time"
+              points={@data[:cursor_heat] || []}
+              grid={Analytics.heat_grid()}
+              hue="primary"
+              aspect_ratio={ratio}
+              empty="No cursor samples yet"
+            />
+            <.heat_grid
+              title="Clicks"
+              subtitle="Where the pointer went down"
+              points={@data[:click_heat] || []}
+              grid={Analytics.heat_grid()}
+              hue="info"
+              aspect_ratio={ratio}
+              empty="No clicks recorded yet"
+            />
+          </div>
+
+          <div
+            :if={!@data[:heat_path]}
+            class="rounded-box bg-base-100 border border-base-300 py-12 text-center text-sm text-base-content/50"
+          >
+            No pages with views in this range yet
+          </div>
+        </div>
+      </div>
+    </div>
     <!-- =============================== FORMS ============================= -->
     <div :if={@tab == "forms"} class="space-y-6">
       <div class="rounded-box bg-base-100 border border-base-300 overflow-x-auto">
