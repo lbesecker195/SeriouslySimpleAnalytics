@@ -32,8 +32,14 @@ defmodule WebAnalytics.Analytics.Anomaly do
     # Below this many sampled sessions the distribution check is skipped
     # entirely; MAD on a handful of visits is noise.
     min_sample: 30,
-    # Robust z cutoff. 3.5 is the conventional MAD threshold.
-    z_threshold: 3.5,
+    # Robust z cutoff. 3.5 is the conventional MAD threshold, but it assumes a
+    # spread wide enough to divide by — a site whose visits cluster tightly
+    # (most bounces land within a couple of seconds of each other) gets a MAD
+    # so small that an ordinary, 1.5x-longer-than-usual visit already clears
+    # 3.5. Raised to 6.0 so the rule still catches a visit genuinely many
+    # multiples off the median, without that false-positive mode on a site
+    # whose normal traffic simply doesn't vary much.
+    z_threshold: 6.0,
     min_dwell_ms: 1_000,
     fast_page_ms: 700,
     hyper_pages_per_second: 1.0,
