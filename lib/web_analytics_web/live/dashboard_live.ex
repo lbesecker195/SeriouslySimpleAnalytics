@@ -666,7 +666,8 @@ defmodule WebAnalyticsWeb.DashboardLive do
     %{
       anomalies: Analytics.anomaly_breakdown(filters),
       anomaly_explanations: Anomaly.explanations(),
-      dwell: Analytics.dwell_distribution(filters)
+      dwell: Analytics.dwell_distribution(filters),
+      anomalous_sessions: Analytics.anomalous_sessions(filters)
     }
   end
 

@@ -908,6 +908,56 @@ defmodule WebAnalytics.AnalyticsTest do
     refute crawler.anomalous
   end
 
+  describe "anomalous_sessions/1" do
+    test "lists every held-back session and nothing else", %{site: site} do
+      [session] = Analytics.anomalous_sessions(filters(site))
+
+      assert session.entry_path == "/docs"
+      assert session.anomalous
+      assert "extreme_dwell" in session.anomaly_reasons
+    end
+
+    test "ignores the anomaly toggle — the whole point is seeing the hidden ones", %{
+      site: site
+    } do
+      shown = Analytics.anomalous_sessions(filters(site, %{exclude_anomalies: false}))
+      hidden = Analytics.anomalous_sessions(filters(site, %{exclude_anomalies: true}))
+
+      assert shown == hidden
+      assert length(shown) == 1
+    end
+
+    test "is not capped the way the general session list is" do
+      site = site_fixture(%{key: "many-anomalies"})
+
+      # recent_sessions/2 defaults to 40. Fifty idle tabs makes the point that
+      # this list, unlike that one, has no limit to spill over.
+      for _ <- 1..50 do
+        submit(site, [
+          init_event(),
+          pageview_event(1, "/busy"),
+          %{
+            "n" => "end",
+            "t" => 1_000_000,
+            "pv" => 1,
+            "d" => 20 * 3_600_000,
+            "am" => 0,
+            "sp" => 0
+          }
+        ])
+      end
+
+      AnomalyWorker.classify_all()
+
+      # recent_sessions/2 still has to be told to reveal anomalies at all, and
+      # even then it truncates at its limit (40 by default).
+      assert length(Analytics.recent_sessions(filters(site, %{exclude_anomalies: false}))) == 40
+
+      # anomalous_sessions/1 shows every one of them without being asked.
+      assert length(Analytics.anomalous_sessions(filters(site))) == 50
+    end
+  end
+
   describe "the filters are a web-analytics concern" do
     setup %{site: site} do
       # A tool reporting its own usage through the ping API: no dwell, no
