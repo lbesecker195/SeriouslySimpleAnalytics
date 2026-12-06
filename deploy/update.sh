@@ -54,6 +54,14 @@ run() {
 [ -f .env ] || die "No .env here. This isn't an install.sh checkout."
 [ -f mix.exs ] || die "Run this from the application checkout (./deploy/update.sh)."
 
+# Same as install.sh: mix.ecto.migrate and mix assets.deploy both compile the
+# app, which means config/runtime.exs runs and needs DATABASE_URL (and
+# friends) already in the environment — not just present in the file.
+set -a
+# shellcheck source=/dev/null
+. ./.env
+set +a
+
 export MIX_ENV=prod
 
 # -- 1. is the tree clean? --------------------------------------------------
