@@ -850,6 +850,40 @@ defmodule WebAnalytics.AnalyticsTest do
     assert overview.sessions == 3
   end
 
+  test "the hidden-traffic badges are scoped to the selected host, not the whole account",
+       %{site: site} do
+    # Another host on the same account, with its own crawler and its own
+    # anomaly. overview/1's `hidden` counts once ran against a hand-rolled
+    # query that only filtered by site_id, so switching the host picker never
+    # narrowed them — these badges would count this host's traffic too.
+    submit(site, [
+      init_event(%{"ua" => "Mozilla/5.0 (compatible; GPTBot/1.1; +https://openai.com/gptbot)"}),
+      pageview_event(1, "/", %{"title" => "Home", "url" => "https://other.example.com/"}),
+      tick_event(1, %{"d" => 3_000, "am" => 0, "a" => 0})
+    ])
+
+    submit(site, [
+      init_event(),
+      pageview_event(1, "/docs", %{"title" => "Docs", "url" => "https://other.example.com/docs"}),
+      %{"n" => "end", "t" => 1_000_000, "pv" => 1, "d" => 20 * 3_600_000, "am" => 0, "sp" => 0}
+    ])
+
+    AnomalyWorker.classify_all()
+
+    overview =
+      Analytics.overview(
+        filters(site, %{
+          host: "other.example.com",
+          exclude_crawlers: false,
+          exclude_anomalies: false
+        })
+      )
+
+    assert overview.sessions == 2
+    assert overview.crawler_sessions == 1
+    assert overview.excluded_sessions == 1
+  end
+
   test "the filters apply to pages, clicks and flow, not just sessions", %{site: site} do
     clean = filters(site)
     all = filters(site, %{exclude_crawlers: false, exclude_anomalies: false})
