@@ -112,3 +112,18 @@ dashboard is a LiveView, so it needs a websocket, and a websocket that cannot
 connect is the symptom of a proxy that is not forwarding upgrade headers. Caddy
 does this by default; nginx needs `proxy_set_header Upgrade` and `Connection`
 explicitly.
+
+## Shipping a new commit
+
+Once a box is set up, `deploy/update.sh` is what a later deploy runs on it —
+pull, migrate, rebuild assets, restart:
+
+```bash
+./deploy/update.sh              # pull main, rebuild, migrate, restart
+./deploy/update.sh --dry-run    # show what it would do first
+./deploy/update.sh --no-restart # update the checkout, leave the old code running
+```
+
+Run as the checkout's own user, not root — the one privileged step, the
+service restart, shells out to `sudo` for that line alone. It refuses to run
+against a dirty tree rather than overwriting whatever was mid-edit.
