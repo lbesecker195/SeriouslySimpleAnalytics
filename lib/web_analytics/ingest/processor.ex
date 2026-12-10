@@ -354,7 +354,7 @@ defmodule WebAnalytics.Ingest.Processor do
   @init_fields ~w(referrer referrer_host utm_source utm_medium utm_campaign utm_term
                   utm_content screen_w screen_h viewport_w viewport_h device_pixel_ratio
                   language timezone browser browser_version os device_type bot_ua
-                  crawler crawler_kind crawler_name client_signal heartbeat_ms
+                  user_agent crawler crawler_kind crawler_name client_signal heartbeat_ms
                   hardware_concurrency device_memory max_touch_points color_depth
                   screen_orientation connection_type connection_downlink connection_rtt
                   save_data prefers_dark prefers_reduced_motion languages cookies_enabled
@@ -485,6 +485,7 @@ defmodule WebAnalytics.Ingest.Processor do
           os: fragment("COALESCE(?, EXCLUDED.os)", s.os),
           device_type: fragment("COALESCE(?, EXCLUDED.device_type)", s.device_type),
           bot_ua: fragment("(? OR EXCLUDED.bot_ua)", s.bot_ua),
+          user_agent: fragment("COALESCE(?, EXCLUDED.user_agent)", s.user_agent),
           crawler: fragment("(? OR EXCLUDED.crawler)", s.crawler),
           crawler_kind: fragment("COALESCE(?, EXCLUDED.crawler_kind)", s.crawler_kind),
           crawler_name: fragment("COALESCE(?, EXCLUDED.crawler_name)", s.crawler_name),

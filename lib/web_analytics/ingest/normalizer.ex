@@ -204,6 +204,11 @@ defmodule WebAnalytics.Ingest.Normalizer do
       os: ua.os,
       device_type: ua.device_type,
       bot_ua: ua.bot,
+      # Kept verbatim so a session can be audited against the pattern list
+      # later — crawler_name says which rule matched, but when nothing
+      # matched (an "Unclassified bot" or a session that looked clean), this
+      # is the only way to find out what the client actually sent.
+      user_agent: user_agent,
       crawler: crawler.crawler,
       crawler_kind: crawler.kind,
       crawler_name: string(crawler.name, @s),

@@ -208,6 +208,26 @@ defmodule WebAnalytics.IngestTest do
     assert session.browser == nil
   end
 
+  test "stores the raw user agent alongside the crawler verdict it produced", %{site: site} do
+    # The crawler_name badge says which rule matched; without the raw string
+    # next to it there is no way to audit that verdict, or to work out what a
+    # session that fell into "Unclassified bot" actually sent.
+    id =
+      submit(site, [
+        init_event(%{
+          "ua" => "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+        }),
+        pageview_event(1, "/")
+      ])
+
+    session = Repo.get!(Session, id)
+    assert session.crawler == true
+    assert session.crawler_name == "Googlebot"
+
+    assert session.user_agent ==
+             "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+  end
+
   test "clears the anomaly verdict whenever the session moves", %{site: site} do
     token = "reclassify"
     id = submit(site, [pageview_event(1, "/")], token: token)
@@ -304,6 +324,10 @@ defmodule WebAnalytics.IngestTest do
       assert session.ua_mobile == true
       assert session.ua_brands == "Chromium 131"
       assert session.host == "shop.example.com"
+
+      assert session.user_agent ==
+               "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " <>
+                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
       pageview = Repo.one(from p in Pageview, where: p.session_id == ^session.id)
 

@@ -512,6 +512,9 @@
                 <td class="text-xs whitespace-nowrap">{display_name(session.city)}</td>
                 <td class="text-xs whitespace-nowrap">
                   {display_name(session.browser)} · {display_name(session.device_type)}
+                  <span :if={session.crawler_name} class="badge badge-xs badge-outline ml-1">
+                    {session.crawler_name}
+                  </span>
                 </td>
                 <td class="font-mono text-[11px] text-base-content/60">
                   {masked_ip(session)}
@@ -2004,6 +2007,9 @@
                 <td class="text-right tabular-nums">{number(session.click_count)}</td>
                 <td class="text-xs whitespace-nowrap">
                   {display_name(session.browser)} · {display_name(session.device_type)}
+                  <span :if={session.crawler_name} class="badge badge-xs badge-outline ml-1">
+                    {session.crawler_name}
+                  </span>
                 </td>
                 <td class="font-mono text-[11px] text-base-content/60">
                   {masked_ip(session)}
