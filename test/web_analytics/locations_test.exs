@@ -91,7 +91,10 @@ defmodule WebAnalytics.LocationsTest do
     stored =
       session
       |> Map.from_struct()
-      |> Map.drop([:__meta__, :browser_version])
+      # Both carry dotted version numbers — Chrome's "120.0.0.0" shows up
+      # verbatim in the raw user agent too — which is a false hit on this
+      # regex, not an address.
+      |> Map.drop([:__meta__, :browser_version, :user_agent])
       |> Map.values()
       |> Enum.filter(&is_binary/1)
 
