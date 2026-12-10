@@ -395,12 +395,15 @@ defmodule WebAnalytics.Analytics do
       ) || %{}
 
     # Counted without either filter applied, so each toggle can say exactly how
-    # much traffic it is holding back.
+    # much traffic it is holding back — but through the same sessions_scope as
+    # everything else, so "how much" still means "how much of what you're
+    # looking at" rather than every host and project on the account. A
+    # hand-rolled query here once counted the whole account regardless of the
+    # host/project picker, so this badge could (and did) show more anomalies
+    # than the total session count on screen.
     hidden =
       Repo.one(
-        from s in Session,
-          where: s.site_id == ^f.site_id,
-          where: s.started_at >= ^f.from and s.started_at < ^f.to,
+        from s in sessions_scope(%{f | exclude_anomalies: false, exclude_crawlers: false}),
           select: %{
             anomalous: filter(count(s.id), s.anomalous and not s.crawler),
             crawlers: filter(count(s.id), s.crawler and coalesce(s.channel, "web") == "web")
