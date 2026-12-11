@@ -32,7 +32,15 @@ defmodule WebAnalytics.Admin do
   — are not narrowed by it, because they do not vary by domain, and the page
   hides them rather than showing a global number beside nine scoped ones.
   """
-  def scope, do: %{domain: nil, project: nil, origins: [], sessions: [], channel: nil}
+  def scope,
+    do: %{
+      domain: nil,
+      project: nil,
+      origins: [],
+      sessions: [],
+      channel: nil,
+      exclude_crawlers: false
+    }
 
   @doc "The channels the admin page can be narrowed to, in tab order."
   def channels, do: [nil, "web", "ai"]
@@ -98,6 +106,13 @@ defmodule WebAnalytics.Admin do
         _ -> q
       end
     end)
+    |> then(fn q ->
+      if Map.get(scope, :exclude_crawlers, false) do
+        where(q, [session: s], not s.crawler)
+      else
+        q
+      end
+    end)
   end
 
   @doc """
@@ -115,6 +130,12 @@ defmodule WebAnalytics.Admin do
     sessions = scoped_sessions(scope)
     pageviews = scoped_pageviews(scope)
     events = scoped_events(scope)
+
+    # Crawler reporting deliberately ignores `exclude_crawlers` — the stat says
+    # how many crawler sessions exist on this scope, which is exactly the
+    # number that goes to zero and stops meaning anything once the toggle has
+    # already removed them from `sessions`.
+    unfiltered_sessions = scoped_sessions(Map.put(scope, :exclude_crawlers, false))
 
     %{
       users: Repo.aggregate(User, :count),
@@ -138,10 +159,11 @@ defmodule WebAnalytics.Admin do
           from([session: s] in sessions, where: s.last_seen_at > ^DateTime.add(now, -5, :minute)),
           :count
         ),
-      crawler_sessions: Repo.aggregate(from([session: s] in sessions, where: s.crawler), :count),
+      crawler_sessions:
+        Repo.aggregate(from([session: s] in unfiltered_sessions, where: s.crawler), :count),
       crawler_sessions_24h:
         Repo.aggregate(
-          from([session: s] in sessions, where: s.crawler and s.started_at > ^day),
+          from([session: s] in unfiltered_sessions, where: s.crawler and s.started_at > ^day),
           :count
         ),
       ai_sessions:
@@ -204,10 +226,20 @@ defmodule WebAnalytics.Admin do
             sessions: count(s.id),
             visitors: count(s.visitor_token, :distinct),
             sites: count(s.site_id, :distinct),
-            crawlers: filter(count(s.id), s.crawler),
             live_sessions: filter(count(s.id), s.last_seen_at >= ^live_since)
           }
       ) || %{}
+
+    # Crawler reporting deliberately ignores `exclude_crawlers`, same as
+    # counters/2 — the tile says how many crawlers are active regardless of
+    # whether the toggle is currently hiding them from the list below it.
+    crawlers =
+      Repo.aggregate(
+        from([session: s] in scoped_sessions(Map.put(scope, :exclude_crawlers, false)),
+          where: s.last_seen_at >= ^active_since and s.crawler
+        ),
+        :count
+      )
 
     sessions =
       Repo.all(
@@ -239,6 +271,7 @@ defmodule WebAnalytics.Admin do
       )
 
     totals
+    |> Map.put(:crawlers, crawlers)
     |> Map.put(:sessions_list, sessions |> with_events() |> with_scroll())
     |> Map.put(:series, concurrent_series(base, now))
     |> Map.put(:as_of, now)
@@ -504,8 +537,11 @@ defmodule WebAnalytics.Admin do
   defp top_crawlers(scope, now) do
     since = DateTime.add(now, -30, :day)
 
+    # Deliberately ignores `exclude_crawlers`: a table that exists to describe
+    # crawler traffic would go blank the moment the toggle hid it, which is
+    # the one time a reader is most likely to open it.
     Repo.all(
-      from [session: s] in scoped_sessions(scope),
+      from [session: s] in scoped_sessions(Map.put(scope, :exclude_crawlers, false)),
         where: s.crawler and s.started_at > ^since,
         group_by: [s.crawler_name, s.crawler_kind],
         order_by: [desc: count(s.id)],

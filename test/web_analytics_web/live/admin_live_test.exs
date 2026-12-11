@@ -131,6 +131,26 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
       assert counters.crawler_sessions == 1
     end
 
+    test "the crawler toggle hides bot sessions without losing the crawler count", %{conn: conn} do
+      {:ok, live, html} = live(conn, ~p"/admin")
+
+      assert html =~ "Crawlers shown"
+
+      html = live |> element("button", "Crawlers shown") |> render_click()
+
+      assert_patch(live, ~p"/admin?nocrawl=1")
+      assert html =~ "Crawlers filtered"
+
+      counters = :sys.get_state(live.pid).socket.assigns.counters
+      assert counters.sessions == 1
+      assert counters.crawler_sessions == 1
+
+      html = live |> element("button", "Crawlers filtered") |> render_click()
+
+      assert_patch(live, ~p"/admin")
+      assert html =~ "Crawlers shown"
+    end
+
     test "refreshes counters on a tick without reloading the tables", %{conn: conn, site: site} do
       {:ok, live, _html} = live(conn, ~p"/admin")
 

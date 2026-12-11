@@ -65,6 +65,34 @@ defmodule WebAnalytics.AdminTest do
       assert Admin.active_now(%{domain: "a.example.com", project: nil}).sessions == 1
     end
 
+    test "exclude_crawlers drops them from the live list but the crawler tile still counts them" do
+      site = site_fixture(%{key: "live-crawler-toggle"})
+
+      {:ok, _} =
+        Ingest.submit_sync(site, payload(site, [init_event(), pageview_event(1, "/")]),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [
+            init_event(%{
+              "ua" => "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+            }),
+            pageview_event(1, "/docs")
+          ]),
+          received_at: DateTime.utc_now()
+        )
+
+      scope = %{Admin.scope() | exclude_crawlers: true}
+      live = Admin.active_now(scope)
+
+      assert live.sessions == 1
+      assert live.crawlers == 1
+      assert Enum.all?(live.sessions_list, &(not &1.crawler))
+    end
+
     defp age(session, amount, unit) do
       at = DateTime.add(DateTime.utc_now(), amount, unit)
 
@@ -140,6 +168,61 @@ defmodule WebAnalytics.AdminTest do
 
       assert Enum.any?(ai.top_paths, &(&1.path == "/run"))
       assert Enum.any?(ai.projects, &(&1.project == "my-agent"))
+    end
+  end
+
+  describe "the crawler-exclude scope" do
+    setup do
+      site = site_fixture(%{key: "crawler-scope"})
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [init_event(), pageview_event(1, "/human-page")], token: "human-one"),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{
+                "ua" => "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+              }),
+              pageview_event(1, "/bot-page")
+            ],
+            token: "bot-one"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{site: site}
+    end
+
+    test "off by default, so a bare scope still counts both" do
+      assert Admin.counters(Admin.scope()).sessions == 2
+    end
+
+    test "on, it drops crawler sessions from the general counts" do
+      scope = %{Admin.scope() | exclude_crawlers: true}
+      assert Admin.counters(scope).sessions == 1
+    end
+
+    test "it is not treated as a filter" do
+      # Same reasoning as the channel tab: it is its own button with its own
+      # visible state, not something that needs a second "filtered" banner.
+      refute Admin.scoped?(%{Admin.scope() | exclude_crawlers: true})
+      assert Admin.scoped?(%{Admin.scope() | domain: "example.com"})
+    end
+
+    test "it reaches the panels, not just the counters" do
+      scope = %{Admin.scope() | exclude_crawlers: true}
+      detail = Admin.detail(scope)
+
+      assert Enum.any?(detail.top_paths, &(&1.path == "/human-page"))
+      refute Enum.any?(detail.top_paths, &(&1.path == "/bot-page"))
     end
   end
 
@@ -364,6 +447,35 @@ defmodule WebAnalytics.AdminTest do
       assert counters.web_sessions == 2
     end
 
+    test "exclude_crawlers hides them from the general counts but not the crawler stat" do
+      site = site_fixture(%{key: "crawler-toggle-counters"})
+
+      {:ok, _} =
+        Ingest.submit_sync(site, payload(site, [init_event(), pageview_event(1, "/")]),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [
+            init_event(%{
+              "ua" => "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+            }),
+            pageview_event(1, "/docs")
+          ]),
+          received_at: DateTime.utc_now()
+        )
+
+      counters = Admin.counters(%{Admin.scope() | exclude_crawlers: true})
+
+      # Would be 0 if the toggle had already stripped crawler rows before this
+      # stat counted them — the whole point of the stat is to still say how
+      # many there are.
+      assert counters.sessions == 1
+      assert counters.crawler_sessions == 1
+    end
+
     test "the recent windows only count what falls inside them" do
       site = site_fixture(%{key: "windows"})
       old = DateTime.add(DateTime.utc_now(), -3, :day)
@@ -431,6 +543,25 @@ defmodule WebAnalytics.AdminTest do
       end
 
       assert [%{name: "ClaudeBot", kind: "ai", sessions: 3}] = Admin.detail().crawlers
+    end
+
+    test "the crawler table ignores exclude_crawlers — it would always be empty otherwise" do
+      site = site_fixture(%{key: "bots-toggle"})
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [
+            init_event(%{
+              "ua" => "Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
+            }),
+            pageview_event(1, "/")
+          ]),
+          received_at: DateTime.utc_now()
+        )
+
+      scope = %{Admin.scope() | exclude_crawlers: true}
+      assert [%{name: "ClaudeBot", sessions: 1}] = Admin.detail(scope).crawlers
     end
 
     test "web sessions are one row, whichever way the channel was recorded" do
