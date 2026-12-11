@@ -61,7 +61,8 @@ defmodule WebAnalyticsWeb.AdminLive do
       project: blank_to_nil(params["project"]),
       origins: origins_param(params["noip"]),
       sessions: sessions_param(params["nosess"]),
-      channel: channel_param(params["channel"])
+      channel: channel_param(params["channel"]),
+      exclude_crawlers: params["nocrawl"] == "1"
     }
 
     socket = assign(socket, :scope, scope)
@@ -136,16 +137,25 @@ defmodule WebAnalyticsWeb.AdminLive do
   end
 
   def handle_event("clear_filter", _params, socket) do
-    # Keeps the tab: clearing a domain filter should not also throw away which
-    # half of the traffic the reader was looking at.
-    {:noreply,
-     push_patch(socket,
-       to: admin_path(%{Admin.scope() | channel: socket.assigns.scope[:channel]}, [], [])
-     )}
+    # Keeps the tab and the crawler toggle: clearing a domain filter should not
+    # also throw away which half of the traffic the reader was looking at.
+    scope = %{
+      Admin.scope()
+      | channel: socket.assigns.scope[:channel],
+        exclude_crawlers: socket.assigns.scope[:exclude_crawlers]
+    }
+
+    {:noreply, push_patch(socket, to: admin_path(scope, [], []))}
   end
 
   def handle_event("channel", %{"channel" => channel}, socket) do
     scope = %{socket.assigns.scope | channel: channel_param(channel)}
+
+    {:noreply, push_patch(socket, to: admin_path(scope, scope.origins, scope.sessions))}
+  end
+
+  def handle_event("toggle_crawlers", _params, socket) do
+    scope = %{socket.assigns.scope | exclude_crawlers: !socket.assigns.scope[:exclude_crawlers]}
 
     {:noreply, push_patch(socket, to: admin_path(scope, scope.origins, scope.sessions))}
   end
@@ -197,6 +207,7 @@ defmodule WebAnalyticsWeb.AdminLive do
         {"domain", scope.domain},
         {"project", scope.project},
         {"channel", scope[:channel]},
+        {"nocrawl", if(scope[:exclude_crawlers], do: "1", else: nil)},
         {"noip", if(origins == [], do: nil, else: Enum.join(origins, ","))},
         {"nosess", if(sessions == [], do: nil, else: Enum.join(sessions, ","))}
       ]

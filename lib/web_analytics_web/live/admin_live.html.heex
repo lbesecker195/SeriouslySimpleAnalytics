@@ -33,18 +33,34 @@
     page and wall-clock on a tool run. One page mixing them answered neither
     question, so the channel is a tab rather than a filter — the scope carries
     it, so every panel narrows at once. --%>
-    <div role="tablist" class="tabs tabs-bordered">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div role="tablist" class="tabs tabs-bordered">
+        <button
+          :for={channel <- channels()}
+          role="tab"
+          phx-click="channel"
+          phx-value-channel={channel || ""}
+          class={[
+            "tab",
+            @scope[:channel] == channel && "tab-active font-medium"
+          ]}
+        >
+          {channel_tab_label(channel)}
+        </button>
+      </div>
+
       <button
-        :for={channel <- channels()}
-        role="tab"
-        phx-click="channel"
-        phx-value-channel={channel || ""}
+        phx-click="toggle_crawlers"
         class={[
-          "tab",
-          @scope[:channel] == channel && "tab-active font-medium"
+          "btn btn-xs gap-2",
+          @scope[:exclude_crawlers] && "btn-info btn-outline",
+          !@scope[:exclude_crawlers] && "btn-ghost"
         ]}
+        title="Filter crawlers, AI agents and other automated traffic out of the panels below"
       >
-        {channel_tab_label(channel)}
+        <.icon name="hero-cpu-chip" class="w-3 h-3" />
+        {if @scope[:exclude_crawlers], do: "Crawlers filtered", else: "Crawlers shown"}
+        <span class="badge badge-xs">{num(@live.crawlers)}</span>
       </button>
     </div>
 
@@ -93,7 +109,11 @@
                 {"Active sessions", @live.sessions, "last 30 minutes"},
                 {"Visitors", @live.visitors, "last 30 minutes"},
                 {"Accounts", @live.sites, "with traffic in 30 min"},
-                {"Crawlers", @live.crawlers, "of the active sessions"}
+                {"Crawlers", @live.crawlers,
+                 if(@scope[:exclude_crawlers],
+                   do: "held back by the filter",
+                   else: "of the active sessions"
+                 )}
               ]
             }
             class="rounded-box bg-base-200/50 border border-base-300 p-4"
