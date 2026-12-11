@@ -25,11 +25,26 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/web_analytics"
 import topbar from "../vendor/topbar"
 
+// Tells a LiveView whether its tab can be seen. The dashboards refresh on a
+// timer, and a tab left open behind others would otherwise keep running every
+// query on the page for a reader who is not there.
+const PageVisibility = {
+  mounted() {
+    this.report = () => this.pushEvent("visibility", {visible: document.visibilityState === "visible"})
+    document.addEventListener("visibilitychange", this.report)
+    this.report()
+  },
+  // A reconnect remounts the LiveView with `visible` back at its default, so
+  // it is told again rather than assuming a hidden tab is being looked at.
+  reconnected() { this.report() },
+  destroyed() { document.removeEventListener("visibilitychange", this.report) },
+}
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks},
+  hooks: {...colocatedHooks, PageVisibility},
 })
 
 // Show progress bar on live navigation and form submits

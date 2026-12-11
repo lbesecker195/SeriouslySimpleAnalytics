@@ -23,6 +23,15 @@ defmodule WebAnalyticsWeb.DashboardLive do
   @heat_devices ~w(desktop mobile tablet)
   @refresh_ms 5_000
 
+  # The refresh backs off on a site whose queries are slow: the next one waits
+  # ten times as long as the last took, so an open tab keeps the database busy
+  # at most a tenth of the time. A small site still refreshes every five
+  # seconds. One with half a million sessions in range used to start the next
+  # refresh before the last had finished — :timer.send_interval kept queueing
+  # them — so the tab ran queries back to back for as long as it was open.
+  @refresh_cost_factor 10
+  @max_refresh_ms 300_000
+
   # The live tab gets its own clock. The general refresh is for a page whose
   # numbers move slowly; this one is a question about the last thirty seconds,
   # and it runs on its own interval so it neither waits on that refresh nor
@@ -32,11 +41,14 @@ defmodule WebAnalyticsWeb.DashboardLive do
   @impl true
   def mount(params, _session, socket) do
     # The tracker beacons every second, so the dashboard refreshes on its own
-    # rather than making the reader reload to see a visit in progress.
+    # rather than making the reader reload to see a visit in progress. The
+    # general refresh is scheduled by timed_load/1 after each load, so that it
+    # can back off; the live tab's clock is a fixed interval.
     if connected?(socket) do
-      :timer.send_interval(@refresh_ms, self(), :refresh)
       :timer.send_interval(@live_ms, self(), :live_tick)
     end
+
+    socket = assign(socket, visible: true, refresh_timer: nil)
 
     case socket.assigns.live_action do
       :admin -> mount_admin(params, socket)
@@ -124,28 +136,62 @@ defmodule WebAnalyticsWeb.DashboardLive do
       |> assign(:filters, build_filters(site, params))
       |> assign_new(:live, fn -> nil end)
 
-    socket = socket |> load() |> load_controls()
+    # Nothing is loaded for the HTTP render. The socket connects a moment
+    # later and runs handle_params again, so every query here was run twice
+    # per page view and the first answer thrown away — on a large site that
+    # was seconds of database time before the page even reached the browser.
+    socket =
+      if connected?(socket) do
+        socket |> timed_load() |> load_controls()
+      else
+        socket |> assign(:data, %{}) |> assign(dwell: [], origins: [])
+      end
 
     # Loaded on arrival as well as on the interval, so opening the tab shows
     # numbers rather than ten seconds of nothing.
-    {:noreply, if(socket.assigns.tab == "live" and site, do: assign_live(socket), else: socket)}
+    {:noreply,
+     if(socket.assigns.tab == "live" and not is_nil(site) and connected?(socket),
+       do: assign_live(socket),
+       else: socket
+     )}
   end
 
+  # A hidden tab lets the refresh lapse; "visibility" restarts it.
   @impl true
-  def handle_info(:refresh, socket), do: {:noreply, load(socket)}
+  def handle_info(:refresh, %{assigns: %{visible: false}} = socket),
+    do: {:noreply, assign(socket, :refresh_timer, nil)}
 
-  # Only while the tab is open: a timer that queries for a panel nobody is
-  # looking at is load with no reader.
-  def handle_info(:live_tick, %{assigns: %{tab: "live", site: site}} = socket)
+  def handle_info(:refresh, socket), do: {:noreply, timed_load(socket)}
+
+  # Only while the tab is open and in view: a timer that queries for a panel
+  # nobody is looking at is load with no reader.
+  def handle_info(:live_tick, %{assigns: %{tab: "live", site: site, visible: true}} = socket)
       when not is_nil(site) do
     {:noreply, assign_live(socket)}
   end
 
   def handle_info(:live_tick, socket), do: {:noreply, socket}
 
+  # From the PageVisibility hook. Coming back into view loads at once, which
+  # also restarts the refresh that lapsed while the tab was hidden.
+  @impl true
+  def handle_event("visibility", %{"visible" => true}, %{assigns: %{visible: false}} = socket) do
+    socket = assign(socket, :visible, true)
+
+    socket =
+      if socket.assigns.tab == "live" and not is_nil(socket.assigns.site),
+        do: assign_live(socket),
+        else: socket
+
+    {:noreply, timed_load(socket)}
+  end
+
+  def handle_event("visibility", %{"visible" => visible}, socket) do
+    {:noreply, assign(socket, :visible, visible == true)}
+  end
+
   # Both handles come from one input event, so a drag of either sends the pair
   # and the server never has to guess which one moved.
-  @impl true
   def handle_event("dwell_range", %{"dmin" => min, "dmax" => max}, socket) do
     {:noreply, push_patch(socket, to: path_for(socket, %{"dmin" => min, "dmax" => max}))}
   end
@@ -508,6 +554,20 @@ defmodule WebAnalyticsWeb.DashboardLive do
   end
 
   # -- loading -------------------------------------------------------------
+
+  # Loads, then schedules the next refresh from how long this one took. Any
+  # refresh already scheduled is replaced, so a tab change or a filter does
+  # not leave a second timer running beside the first.
+  defp timed_load(socket) do
+    started = System.monotonic_time(:millisecond)
+    socket = load(socket)
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    if timer = socket.assigns.refresh_timer, do: Process.cancel_timer(timer)
+
+    delay = (elapsed * @refresh_cost_factor) |> max(@refresh_ms) |> min(@max_refresh_ms)
+    assign(socket, :refresh_timer, Process.send_after(self(), :refresh, delay))
+  end
 
   defp load(%{assigns: %{site: nil}} = socket), do: assign(socket, :data, %{})
 

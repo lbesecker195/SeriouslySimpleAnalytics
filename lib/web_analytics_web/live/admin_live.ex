@@ -2,9 +2,18 @@ defmodule WebAnalyticsWeb.AdminLive do
   @moduledoc """
   The operator's view of the whole deployment.
 
-  Counters refresh every ten seconds. The tables and breakdowns underneath them
-  refresh every sixth tick, because they walk the tables properly and running
-  them every ten seconds would make this page the heaviest thing on the box —
+  The page ticks every ten seconds. The live panel is asked for on every tick,
+  the counters too but they are served from a shared cache for thirty seconds,
+  and the tables and breakdowns underneath only every sixth tick, because they
+  walk the tables properly.
+
+  Nothing here queries in the LiveView process. Each part is loaded with
+  `start_async/3` through `WebAnalytics.Admin.Cache`, so the page renders
+  straight away and fills in, any number of open tabs cost the database one
+  computation per part, and a tab nobody can see stops asking. Before this, a
+  single page load ran every query four times (mount and handle_params, once
+  for the HTTP render and again on connect), took 10-47 seconds on a busy
+  deployment, missed LiveView's ten-second join timeout and reloaded itself —
   on a box that is also serving the application it is reporting on.
 
   The sections it shows are whatever the deployment actually has: a box with no
@@ -17,13 +26,26 @@ defmodule WebAnalyticsWeb.AdminLive do
   import WebAnalyticsWeb.DashboardComponents,
     only: [live_sparkline: 1, masked_ip: 1, referrer: 1, referrer_title: 1, user_chip: 1]
 
+  require Logger
+
   alias WebAnalytics.Admin
+  alias WebAnalytics.Admin.Cache
   alias WebAnalytics.Admin.Host
 
   @counter_ms 10_000
 
   # Detail is refreshed every sixth counter tick, i.e. once a minute.
   @detail_every 6
+
+  # How old each part may be when the shared cache hands it to a tab. The live
+  # panel is about the last thirty seconds, so it is recomputed on every tick;
+  # the counters are totals that barely move between ticks; the tables are
+  # only asked for once a minute anyway.
+  @live_ttl_ms 5_000
+  @counters_ttl_ms 30_000
+  @detail_ttl_ms 60_000
+
+  @parts [:live, :counters, :sites, :detail]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -39,7 +61,9 @@ defmodule WebAnalyticsWeb.AdminLive do
      socket
      |> assign(:page_title, "Admin")
      |> assign(:tick, 0)
-     |> assign(:counter_seconds, div(@counter_ms, 1000))
+     |> assign(:tick_seconds, div(@counter_ms, 1000))
+     |> assign(:counter_seconds, div(@counters_ttl_ms, 1000))
+     |> assign(:visible, true)
      |> assign(:system, Admin.system())
      |> assign(:admins, WebAnalytics.Accounts.list_admins())
      |> assign(:cpu_sample, Host.cpu_sample())
@@ -47,11 +71,13 @@ defmodule WebAnalyticsWeb.AdminLive do
      |> assign(:cpu_window, nil)
      |> assign(:site_window, :day)
      |> assign(:scope, Admin.scope())
-     |> load_host()
-     |> load_counters()
-     |> load_live()
-     |> load_sites()
-     |> load_detail()}
+     # Filled in by handle_async/3. Nothing is loaded for the HTTP render: the
+     # socket connects a moment later and asks again, so anything worked out
+     # here was thrown away, and the template shows these parts as loading.
+     |> assign(counters: nil, counters_at: nil, live: nil, sites: nil)
+     |> assign(detail: nil, detail_at: nil)
+     |> assign(:pending, MapSet.new())
+     |> load_host()}
   end
 
   @impl true
@@ -64,12 +90,24 @@ defmodule WebAnalyticsWeb.AdminLive do
       channel: channel_param(params["channel"])
     }
 
-    socket = assign(socket, :scope, scope)
+    # A different scope is a different set of numbers. Showing the previous
+    # scope's under the new filter banner, even for a second, would be wrong
+    # rather than late, so they go back to loading.
+    socket =
+      if scope == socket.assigns.scope do
+        socket
+      else
+        assign(socket, scope: scope, counters: nil, live: nil, sites: nil, detail: nil)
+      end
 
-    {:noreply, socket |> load_counters() |> load_live() |> load_sites() |> load_detail()}
+    {:noreply, load(socket, @parts)}
   end
 
+  # A tab in the background asks for nothing: a refresh nobody can see is load
+  # with no reader. It catches up when it is shown again; see "visibility".
   @impl true
+  def handle_info(:tick, %{assigns: %{visible: false}} = socket), do: {:noreply, socket}
+
   def handle_info(:tick, socket) do
     tick = socket.assigns.tick + 1
 
@@ -78,16 +116,14 @@ defmodule WebAnalyticsWeb.AdminLive do
       |> assign(:tick, tick)
       |> sample_cpu(@counter_ms)
       |> load_host()
-      |> load_counters()
-      # Every tick, not every sixth: a figure about the last thirty seconds is
-      # worthless if it is a minute old.
-      |> load_live()
 
+    # The live panel every tick, not every sixth: a figure about the last
+    # thirty seconds is worthless if it is a minute old.
     {:noreply,
      if rem(tick, @detail_every) == 0 do
-       socket |> load_sites() |> load_detail() |> assign(:system, Admin.system())
+       socket |> refresh(@parts) |> assign(:system, Admin.system())
      else
-       socket
+       refresh(socket, [:live, :counters])
      end}
   end
 
@@ -111,16 +147,33 @@ defmodule WebAnalyticsWeb.AdminLive do
     end
   end
 
+  # Bypasses the shared cache: someone pressing this wants numbers worked out
+  # now, not the ones another tab got thirty seconds ago.
   def handle_event("refresh", _params, socket) do
+    Cache.clear()
+
     {:noreply,
      socket
      |> load_host()
-     |> load_counters()
-     |> load_live()
-     |> load_sites()
-     |> load_detail()
+     |> load(@parts)
      |> assign(:system, Admin.system())
      |> put_flash(:info, "Refreshed.")}
+  end
+
+  # From the PageVisibility hook. Coming back into view catches up on
+  # everything at once rather than waiting up to a minute for the tables; the
+  # CPU reading restarts, because the interval since its last sample is
+  # however long the tab was hidden rather than one tick.
+  def handle_event("visibility", %{"visible" => true}, %{assigns: %{visible: false}} = socket) do
+    {:noreply,
+     socket
+     |> assign(visible: true, cpu_sample: Host.cpu_sample())
+     |> load_host()
+     |> refresh(@parts)}
+  end
+
+  def handle_event("visibility", %{"visible" => visible}, socket) do
+    {:noreply, assign(socket, :visible, visible == true)}
   end
 
   def handle_event("filter", params, socket) do
@@ -188,7 +241,18 @@ defmodule WebAnalyticsWeb.AdminLive do
     # Re-queried rather than sorted client-side: the counts themselves are
     # per-window, so a different window is different numbers, not the same ones
     # in a different order.
-    {:noreply, socket |> assign(:site_window, window) |> load_sites()}
+    {:noreply, socket |> assign(:site_window, window) |> load([:sites])}
+  end
+
+  @impl true
+  def handle_async(part, {:ok, {value, at}}, socket) do
+    {:noreply, socket |> update(:pending, &MapSet.delete(&1, part)) |> put_part(part, value, at)}
+  end
+
+  # The previous numbers stay on screen; the next tick tries again.
+  def handle_async(part, {:exit, reason}, socket) do
+    Logger.warning("admin #{part} did not load: #{Exception.format_exit(reason)}")
+    {:noreply, update(socket, :pending, &MapSet.delete(&1, part))}
   end
 
   defp admin_path(scope, origins, sessions) do
@@ -285,33 +349,57 @@ defmodule WebAnalyticsWeb.AdminLive do
     |> assign(:cpu_count, Host.cpu_count())
   end
 
-  defp load_counters(socket) do
-    now = DateTime.utc_now()
+  # Starts each part afresh. Used when the question changed — a new scope, a
+  # new window, the refresh button — so a load already running for the old
+  # question is superseded: start_async/3 keeps only the latest result.
+  defp load(socket, parts) do
+    if connected?(socket) do
+      Enum.reduce(parts, socket, &start_part/2)
+    else
+      socket
+    end
+  end
+
+  # The same, minus any part still loading. A tick that comes round while the
+  # previous one's query is still running waits for it rather than queueing a
+  # second copy behind it.
+  defp refresh(socket, parts) do
+    load(socket, Enum.reject(parts, &MapSet.member?(socket.assigns.pending, &1)))
+  end
+
+  defp start_part(part, socket) do
+    scope = socket.assigns.scope
+    window = socket.assigns.site_window
 
     socket
-    |> assign(:counters, Admin.counters(socket.assigns.scope, now))
-    |> assign(:counters_at, now)
+    |> update(:pending, &MapSet.put(&1, part))
+    |> start_async(part, fn -> fetch(part, scope, window) end)
   end
 
-  defp load_live(socket) do
-    assign(socket, :live, Admin.active_now(socket.assigns.scope))
+  defp fetch(:live, scope, _window),
+    do: Cache.fetch({:live, scope}, @live_ttl_ms, fn -> Admin.active_now(scope) end)
+
+  defp fetch(:counters, scope, _window),
+    do: Cache.fetch({:counters, scope}, @counters_ttl_ms, fn -> Admin.counters(scope) end)
+
+  defp fetch(:sites, scope, window) do
+    Cache.fetch({:sites, window, scope}, @detail_ttl_ms, fn ->
+      Admin.sites(window, DateTime.utc_now(), scope)
+    end)
   end
 
-  defp load_sites(socket) do
-    assign(
-      socket,
-      :sites,
-      Admin.sites(socket.assigns.site_window, DateTime.utc_now(), socket.assigns.scope)
-    )
-  end
+  defp fetch(:detail, scope, _window),
+    do: Cache.fetch({:detail, scope}, @detail_ttl_ms, fn -> Admin.detail(scope) end)
 
-  defp load_detail(socket) do
-    now = DateTime.utc_now()
+  # The time shown beside counters and tables is when they were computed, not
+  # when this tab received them: a number served from the cache says its age.
+  defp put_part(socket, :live, value, _at), do: assign(socket, :live, value)
 
-    socket
-    |> assign(:detail, Admin.detail(socket.assigns.scope, now))
-    |> assign(:detail_at, now)
-  end
+  defp put_part(socket, :counters, value, at),
+    do: assign(socket, counters: value, counters_at: at)
+
+  defp put_part(socket, :sites, value, _at), do: assign(socket, :sites, value)
+  defp put_part(socket, :detail, value, at), do: assign(socket, detail: value, detail_at: at)
 
   # -- template helpers -----------------------------------------------------
 
@@ -349,6 +437,21 @@ defmodule WebAnalyticsWeb.AdminLive do
   end
 
   def ago(%NaiveDateTime{} = at), do: at |> DateTime.from_naive!("Etc/UTC") |> ago()
+
+  @doc "How old a part of the page is, or that it has not arrived yet."
+  def loaded_ago(nil), do: "loading…"
+  def loaded_ago(at), do: ago(at)
+
+  attr :what, :string, required: true
+
+  # Stands in for a panel until its query comes back.
+  defp loading(assigns) do
+    ~H"""
+    <section class="rounded-box border border-dashed border-base-300 px-5 py-4 text-sm text-base-content/50">
+      Loading {@what}…
+    </section>
+    """
+  end
 
   @doc "Scroll depth rounded to the nearest 10% — a live view doesn't need single-percent noise."
   def scroll_pct(nil), do: nil

@@ -1,4 +1,7 @@
 <Layouts.app flash={@flash}>
+  <%!-- Tells the page whether its tab can be seen, so a dashboard left open in
+  the background stops refreshing. See handle_event("visibility", ...). --%>
+  <div id="dashboard-visibility" phx-hook="PageVisibility" hidden></div>
   <div :if={@site} class="space-y-6 pb-16">
     <!-- admin drill-down banner -->
     <div

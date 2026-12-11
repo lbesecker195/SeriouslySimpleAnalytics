@@ -42,9 +42,10 @@ config :web_analytics, WebAnalytics.Ingest.Collector, flush_interval_ms: 60_000
 
 config :web_analytics, :anomaly, enabled: false, min_sample: 5
 
-# The site cache outlives a sandbox transaction, so a site created and rolled
-# back by one test would still be served to the next one that asks for its key.
+# Both caches outlive a sandbox transaction, so a site or a count created and
+# rolled back by one test would still be served to the next one that asks.
 config :web_analytics, WebAnalytics.Sites.Cache, enabled: false
+config :web_analytics, WebAnalytics.Admin.Cache, enabled: false
 
 # Emails are asserted on, never delivered.
 config :web_analytics, WebAnalytics.Mailer, adapter: Swoosh.Adapters.Test
