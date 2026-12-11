@@ -21,7 +21,7 @@
           <button class="btn btn-sm join-item">Open</button>
         </form>
         <span class="text-xs text-base-content/50">
-          counters {ago(@counters_at)} · tables {ago(@detail_at)}
+          counters {loaded_ago(@counters_at)} · tables {loaded_ago(@detail_at)}
         </span>
         <button phx-click="refresh" class="btn btn-sm btn-outline">Refresh now</button>
       </div>
@@ -68,8 +68,19 @@
       <button phx-click="clear_filter" class="wa-filter-action btn btn-xs">Clear</button>
     </div>
 
+    <%!-- Tells the page whether its tab can be seen, so a tab left open in the
+    background stops querying. See handle_event("visibility", ...). --%>
+    <div id="admin-visibility" phx-hook="PageVisibility" hidden></div>
+
+    <%!-- Every traffic panel arrives on its own via handle_async/3, so each one
+    says it is loading rather than rendering zeros that look like real counts. --%>
+    <.loading :if={is_nil(@live)} what="who is on the deployment right now" />
+
     <!-- live: on its own clock, refreshed on every tick -->
-    <section class="rounded-box border-2 border-success/50 bg-base-100 overflow-hidden">
+    <section
+      :if={@live}
+      class="rounded-box border-2 border-success/50 bg-base-100 overflow-hidden"
+    >
       <div class="px-4 py-3 border-b border-success/30 bg-success/10 flex items-center gap-3 flex-wrap">
         <span class="inline-flex items-center gap-2 rounded-full bg-success text-success-content px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider">
           <span class="relative flex h-2 w-2" aria-hidden="true">
@@ -80,7 +91,7 @@
         </span>
         <h2 class="text-sm font-semibold">Who is on this deployment right now</h2>
         <span class="text-xs text-base-content/50 ml-auto">
-          every {@counter_seconds}s · updated {ago(@live.as_of)}
+          every {@tick_seconds}s · updated {ago(@live.as_of)}
         </span>
       </div>
 
@@ -234,8 +245,10 @@
       </div>
     </section>
 
+    <.loading :if={is_nil(@counters)} what="the counters" />
+
     <!-- live counters -->
-    <section>
+    <section :if={@counters}>
       <h2 class="text-xs uppercase tracking-wide text-base-content/50 mb-3">Right now</h2>
       <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div
@@ -371,7 +384,7 @@
     </section>
 
     <!-- totals -->
-    <section>
+    <section :if={@counters}>
       <h2 class="text-xs uppercase tracking-wide text-base-content/50 mb-3">
         {if Admin.scoped?(@scope), do: "All time, within this filter", else: "All time"}
       </h2>
@@ -407,11 +420,13 @@
       </div>
     </section>
 
+    <.loading :if={is_nil(@detail)} what="the tables" />
+
     <!-- ingest over 24h -->
-    <section class="rounded-box bg-base-100 border border-base-300 p-5">
+    <section :if={@detail} class="rounded-box bg-base-100 border border-base-300 p-5">
       <div class="flex items-baseline justify-between gap-4 mb-4">
         <h2 class="text-sm font-medium">Events, last 24 hours</h2>
-        <span class="text-xs text-base-content/50">
+        <span :if={@counters} class="text-xs text-base-content/50">
           ingest queue {if @counters.queue_depth == :unavailable,
             do: "unavailable",
             else: num(@counters.queue_depth)}
@@ -438,8 +453,10 @@
       </div>
     </section>
 
+    <.loading :if={is_nil(@sites)} what="the accounts" />
+
     <!-- sites -->
-    <div>
+    <div :if={@sites}>
       <section class="rounded-box bg-base-100 border border-base-300 p-5">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
           <h2 class="text-sm font-medium">
@@ -519,7 +536,7 @@
       </section>
     </div>
 
-    <div class="grid lg:grid-cols-3 gap-6">
+    <div :if={@detail} class="grid lg:grid-cols-3 gap-6">
       <!-- users -->
       <section
         :if={!Admin.scoped?(@scope)}
@@ -577,7 +594,7 @@
       </section>
     </div>
 
-    <div class="grid lg:grid-cols-2 gap-6">
+    <div :if={@detail} class="grid lg:grid-cols-2 gap-6">
       <!-- countries -->
       <section class="rounded-box bg-base-100 border border-base-300 p-5">
         <h2 class="text-sm font-medium mb-3">Countries, 30 days</h2>
@@ -685,7 +702,7 @@
       </section>
     </div>
 
-    <div class="grid lg:grid-cols-2 gap-6">
+    <div :if={@detail} class="grid lg:grid-cols-2 gap-6">
       <%!-- A crawler is something fetching a website. An AI tool that honestly
       declares itself automated is the data here, not noise in front of it, so
       this table is a web concern. --%>
@@ -755,7 +772,7 @@
     </div>
 
     <!-- recent sessions -->
-    <section class="rounded-box bg-base-100 border border-base-300 p-5">
+    <section :if={@detail} class="rounded-box bg-base-100 border border-base-300 p-5">
       <div class="flex items-center gap-3 flex-wrap mb-3">
         <h2 class="text-sm font-medium">Most recent sessions</h2>
         <span

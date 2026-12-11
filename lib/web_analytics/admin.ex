@@ -7,10 +7,11 @@ defmodule WebAnalytics.Admin do
   a shell command can grant.
 
   The functions are split by how expensive they are rather than by subject.
-  `counters/0` is cheap enough to run every ten seconds; `detail/0` walks the
-  tables properly and is refreshed far less often. Mixing the two would mean
-  either stale counters or a sequential scan every ten seconds on a box that is
-  also serving the application.
+  `counters/2` and `active_now/2` are one pass over each table; `detail/2` and
+  `sites/3` walk the tables properly and are refreshed far less often. None of
+  them is cheap on a deployment with a busy site — no index can serve "every
+  site at once" — so the page asks for them through `WebAnalytics.Admin.Cache`,
+  which runs each one once for every tab looking at it.
   """
 
   import Ecto.Query, warn: false
@@ -51,14 +52,28 @@ defmodule WebAnalytics.Admin do
     from(s in Session, as: :session) |> apply_scope(scope)
   end
 
-  # Pageviews and events reach it through their session.
+  # Pageviews and events reach it through their session — but only when the
+  # scope actually filters on a session column. Every pageview and event has a
+  # session (session_id is NOT NULL and a foreign key), so the join on its own
+  # removes nothing; what it costs is hashing every session on the deployment
+  # for each count, and the unscoped page is the one that runs most often.
   defp scoped_pageviews(scope) do
-    from(p in Pageview, join: s in assoc(p, :session), as: :session) |> apply_scope(scope)
+    if session_scoped?(scope) do
+      from(p in Pageview, join: s in assoc(p, :session), as: :session) |> apply_scope(scope)
+    else
+      from(p in Pageview)
+    end
   end
 
   defp scoped_events(scope) do
-    from(e in Event, join: s in assoc(e, :session), as: :session) |> apply_scope(scope)
+    if session_scoped?(scope) do
+      from(e in Event, join: s in assoc(e, :session), as: :session) |> apply_scope(scope)
+    else
+      from(e in Event)
+    end
   end
+
+  defp session_scoped?(scope), do: scoped?(scope) or scope[:channel] in ["web", "ai"]
 
   defp apply_scope(query, scope) do
     query
@@ -89,11 +104,17 @@ defmodule WebAnalytics.Admin do
       end
     end)
     # A session recorded before the column existed has a null channel and is
-    # web traffic — the same coalesce every web-facing query in this codebase
+    # web traffic — the same rule every web-facing query in this codebase
     # uses, rather than a second rule for this one screen to disagree with.
+    #
+    # Spelled as IS NULL OR = rather than coalesce(channel, 'web') = 'web'. The
+    # two mean the same thing, but Postgres has statistics for the column and
+    # none for the expression: it guessed 0.5% of sessions for the coalesce
+    # when nine in ten match, chose a nested loop on that guess, and probed
+    # the pageviews index once per session — 1.9M buffers for one count.
     |> then(fn q ->
       case scope[:channel] do
-        "web" -> where(q, [session: s], coalesce(s.channel, "web") == "web")
+        "web" -> where(q, [session: s], is_nil(s.channel) or s.channel == "web")
         "ai" -> where(q, [session: s], s.channel == "ai")
         _ -> q
       end
@@ -101,60 +122,68 @@ defmodule WebAnalytics.Admin do
   end
 
   @doc """
-  The headline numbers, refreshed on every tick.
+  The headline numbers.
 
-  One query per table rather than one join across all of them: the tables have
-  no relationship worth joining here, and separate counts let Postgres use the
-  index-only paths it already has.
+  One pass per table, with every count for that table taken as a FILTER of the
+  same scan. These were sixteen separate counts — nine of them sequential scans
+  of sessions — and none of them can use an index, because the existing ones
+  all lead with site_id and this page is about every site at once.
   """
   def counters(scope \\ %{domain: nil, project: nil}, now \\ DateTime.utc_now()) do
     day = DateTime.add(now, -24, :hour)
     hour = DateTime.add(now, -1, :hour)
     minute = DateTime.add(now, -1, :minute)
+    # "Active" is a session seen in the last five minutes, which is the
+    # shortest window that does not flicker between ticks.
+    active = DateTime.add(now, -5, :minute)
 
-    sessions = scoped_sessions(scope)
-    pageviews = scoped_pageviews(scope)
-    events = scoped_events(scope)
+    sessions =
+      Repo.one(
+        from [session: s] in scoped_sessions(scope),
+          select: %{
+            sessions: count(s.id),
+            sessions_24h: filter(count(s.id), s.started_at > ^day),
+            sessions_1h: filter(count(s.id), s.started_at > ^hour),
+            active_now: filter(count(s.id), s.last_seen_at > ^active),
+            crawler_sessions: filter(count(s.id), s.crawler),
+            crawler_sessions_24h: filter(count(s.id), s.crawler and s.started_at > ^day),
+            ai_sessions: filter(count(s.id), s.channel == "ai"),
+            web_sessions: filter(count(s.id), is_nil(s.channel) or s.channel != "ai"),
+            anomalous_sessions: filter(count(s.id), s.anomalous)
+          }
+      )
+
+    pageviews =
+      Repo.one(
+        from p in scoped_pageviews(scope),
+          select: %{
+            pageviews: count(p.id),
+            pageviews_24h: filter(count(p.id), p.entered_at > ^day)
+          }
+      )
+
+    events =
+      Repo.one(
+        from e in scoped_events(scope),
+          select: %{
+            events: count(e.id),
+            events_24h: filter(count(e.id), e.occurred_at > ^day),
+            events_1h: filter(count(e.id), e.occurred_at > ^hour),
+            events_1m: filter(count(e.id), e.occurred_at > ^minute)
+          }
+      )
 
     %{
       users: Repo.aggregate(User, :count),
       users_confirmed: Repo.aggregate(from(u in User, where: not is_nil(u.confirmed_at)), :count),
       sites: Repo.aggregate(Site, :count),
       sites_claimed: Repo.aggregate(from(s in Site, where: not is_nil(s.user_id)), :count),
-      sessions: Repo.aggregate(sessions, :count),
-      pageviews: Repo.aggregate(pageviews, :count),
-      events: Repo.aggregate(events, :count),
       forms: Repo.aggregate(FormCapture, :count),
-      sessions_24h: count_since(sessions, :started_at, day),
-      pageviews_24h: count_since(pageviews, :entered_at, day),
-      events_24h: count_since(events, :occurred_at, day),
-      sessions_1h: count_since(sessions, :started_at, hour),
-      events_1h: count_since(events, :occurred_at, hour),
-      events_1m: count_since(events, :occurred_at, minute),
-      # "Active" is a session seen in the last five minutes, which is the
-      # shortest window that does not flicker between ticks.
-      active_now:
-        Repo.aggregate(
-          from([session: s] in sessions, where: s.last_seen_at > ^DateTime.add(now, -5, :minute)),
-          :count
-        ),
-      crawler_sessions: Repo.aggregate(from([session: s] in sessions, where: s.crawler), :count),
-      crawler_sessions_24h:
-        Repo.aggregate(
-          from([session: s] in sessions, where: s.crawler and s.started_at > ^day),
-          :count
-        ),
-      ai_sessions:
-        Repo.aggregate(from([session: s] in sessions, where: s.channel == "ai"), :count),
-      web_sessions:
-        Repo.aggregate(
-          from([session: s] in sessions, where: is_nil(s.channel) or s.channel != "ai"),
-          :count
-        ),
-      anomalous_sessions:
-        Repo.aggregate(from([session: s] in sessions, where: s.anomalous), :count),
       queue_depth: queue_depth()
     }
+    |> Map.merge(sessions)
+    |> Map.merge(pageviews)
+    |> Map.merge(events)
   end
 
   @doc """
@@ -195,27 +224,47 @@ defmodule WebAnalytics.Admin do
     active_since = DateTime.add(now, -@active_window_ms, :millisecond)
     live_since = DateTime.add(now, -@live_window_ms, :millisecond)
 
-    base = from [session: s] in scoped_sessions(scope), where: s.last_seen_at >= ^active_since
-
-    totals =
-      Repo.one(
-        from [session: s] in base,
+    # One pass over the active sessions, and everything else — the totals, the
+    # sparkline, which 25 to list — worked out from those rows. Finding them
+    # means a sequential scan of sessions whatever the query looks like (no
+    # index covers last_seen_at), so this was three of those scans per tick;
+    # the rows themselves are only the last thirty minutes' worth.
+    active =
+      Repo.all(
+        from [session: s] in scoped_sessions(scope),
+          where: s.last_seen_at >= ^active_since,
           select: %{
-            sessions: count(s.id),
-            visitors: count(s.visitor_token, :distinct),
-            sites: count(s.site_id, :distinct),
-            crawlers: filter(count(s.id), s.crawler),
-            live_sessions: filter(count(s.id), s.last_seen_at >= ^live_since)
+            id: s.id,
+            visitor_token: s.visitor_token,
+            site_id: s.site_id,
+            crawler: s.crawler,
+            started_at: s.started_at,
+            last_seen_at: s.last_seen_at
           }
-      ) || %{}
+      )
+
+    totals = %{
+      sessions: length(active),
+      visitors:
+        active |> Enum.map(& &1.visitor_token) |> Enum.reject(&is_nil/1) |> distinct_count(),
+      sites: active |> Enum.map(& &1.site_id) |> distinct_count(),
+      crawlers: Enum.count(active, & &1.crawler),
+      live_sessions: Enum.count(active, &(DateTime.compare(&1.last_seen_at, live_since) != :lt))
+    }
+
+    listed =
+      active
+      |> Enum.sort_by(& &1.last_seen_at, {:desc, DateTime})
+      |> Enum.take(25)
+      |> Enum.map(& &1.id)
 
     sessions =
       Repo.all(
-        from [session: s] in base,
+        from s in Session,
           join: site in Site,
           on: site.id == s.site_id,
+          where: s.id in ^listed,
           order_by: [desc: s.last_seen_at],
-          limit: 25,
           select: %{
             id: s.id,
             site: site.name,
@@ -240,7 +289,7 @@ defmodule WebAnalytics.Admin do
 
     totals
     |> Map.put(:sessions_list, sessions |> with_events() |> with_scroll())
-    |> Map.put(:series, concurrent_series(base, now))
+    |> Map.put(:series, concurrent_series(active, now))
     |> Map.put(:as_of, now)
   end
 
@@ -317,8 +366,7 @@ defmodule WebAnalytics.Admin do
   # Every minute of the last thirty, including the quiet ones, and a session
   # counted in every minute it spanned rather than only the one it was last
   # seen in. See the note on the same function in WebAnalytics.Analytics.
-  defp concurrent_series(base, now) do
-    spans = Repo.all(from [session: s] in base, select: {s.started_at, s.last_seen_at})
+  defp concurrent_series(active, now) do
     start = %{DateTime.add(now, -29, :minute) | second: 0, microsecond: {0, 0}}
 
     for offset <- 0..29 do
@@ -326,7 +374,7 @@ defmodule WebAnalytics.Admin do
       until = DateTime.add(at, 60, :second)
 
       count =
-        Enum.count(spans, fn {started_at, last_seen_at} ->
+        Enum.count(active, fn %{started_at: started_at, last_seen_at: last_seen_at} ->
           DateTime.compare(started_at, until) == :lt and
             DateTime.compare(last_seen_at, at) != :lt
         end)
@@ -682,9 +730,7 @@ defmodule WebAnalytics.Admin do
 
   # -- helpers --------------------------------------------------------------
 
-  defp count_since(queryable, field, since) do
-    Repo.aggregate(from(r in queryable, where: field(r, ^field) > ^since), :count)
-  end
+  defp distinct_count(values), do: values |> MapSet.new() |> MapSet.size()
 
   defp truncate_hour(datetime) do
     %{datetime | minute: 0, second: 0, microsecond: {0, 0}}

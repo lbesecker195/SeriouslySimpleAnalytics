@@ -19,6 +19,7 @@ defmodule WebAnalytics.Application do
       {Phoenix.PubSub, name: WebAnalytics.PubSub},
       WebAnalytics.RateLimiter,
       WebAnalytics.Sites.Cache,
+      WebAnalytics.Admin.Cache,
       WebAnalytics.Geo.Database,
       WebAnalytics.Ingest.Collector,
       WebAnalytics.Analytics.AnomalyWorker,

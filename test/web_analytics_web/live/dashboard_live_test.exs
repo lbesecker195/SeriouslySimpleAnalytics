@@ -366,6 +366,75 @@ defmodule WebAnalyticsWeb.DashboardLiveTest do
     end
   end
 
+  describe "what the refresh costs the database" do
+    test "the first render, before the socket connects, queries no traffic tables", %{
+      conn: conn
+    } do
+      traffic_queries = count_traffic_queries()
+
+      html = conn |> get(~p"/dashboard?site=dash") |> html_response(200)
+
+      # The socket connects a moment later and loads everything; what the HTTP
+      # render worked out used to be thrown away.
+      assert html =~ "Dashboard Site"
+      assert traffic_queries.() == []
+    end
+
+    test "a hidden tab lets the refresh lapse and catches up when shown", %{
+      conn: conn,
+      site: site
+    } do
+      {:ok, live, _html} = live(conn, ~p"/dashboard?site=dash&range=30d")
+      render_hook(live, "visibility", %{"visible" => false})
+      before = :sys.get_state(live.pid).socket.assigns
+
+      submit(site, [init_event(), pageview_event(1, "/while-hidden")])
+
+      send(live.pid, :refresh)
+      _ = render(live)
+      hidden = :sys.get_state(live.pid).socket.assigns
+
+      assert hidden.data == before.data
+      assert hidden.refresh_timer == nil
+
+      render_hook(live, "visibility", %{"visible" => true})
+      shown = :sys.get_state(live.pid).socket.assigns
+
+      assert shown.data.overview.sessions == before.data.overview.sessions + 1
+      assert is_reference(shown.refresh_timer)
+    end
+
+    # Queries against the traffic tables made by this process, which is where
+    # a dead render runs.
+    defp count_traffic_queries do
+      test = self()
+      id = "traffic-queries-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        id,
+        [:web_analytics, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          if self() == test and meta[:source] in ["sessions", "pageviews", "events"],
+            do: send(test, {:traffic_query, meta[:source]})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      fn ->
+        Stream.repeatedly(fn ->
+          receive do
+            {:traffic_query, source} -> source
+          after
+            0 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+      end
+    end
+  end
+
   describe "locations" do
     test "reports city, state and country with coverage", %{conn: conn} do
       {:ok, _live, html} = live(conn, ~p"/dashboard?site=dash&range=30d&tab=locations&loc=city")

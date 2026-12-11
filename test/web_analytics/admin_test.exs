@@ -4,7 +4,7 @@ defmodule WebAnalytics.AdminTest do
   import WebAnalytics.Fixtures
   import WebAnalytics.AccountsFixtures
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, where: 3, dynamic: 2]
 
   alias WebAnalytics.Admin
   alias WebAnalytics.Ingest
@@ -389,6 +389,208 @@ defmodule WebAnalytics.AdminTest do
       # that cannot answer degrades to a label rather than a 500.
       assert Admin.counters().queue_depth in [0, :unavailable] or
                is_integer(Admin.counters().queue_depth)
+    end
+  end
+
+  # counters/2 and active_now/2 used to be one query per number, with every
+  # pageview and event joined to its session and the web channel written as
+  # coalesce(channel, 'web') = 'web'. They are now one pass per table, the join
+  # is skipped when nothing filters on the session, and the channel is spelled
+  # so the planner can estimate it. None of that may change a single number,
+  # so the old shapes are kept here as the reference and compared across every
+  # kind of scope the page can be in.
+  describe "the one-pass counters agree with one query per number" do
+    alias WebAnalytics.Repo
+    alias WebAnalytics.Tracking.Event
+    alias WebAnalytics.Tracking.Pageview
+    alias WebAnalytics.Tracking.Session
+
+    setup do
+      a = site_fixture(%{key: "equiv-a"})
+      b = site_fixture(%{key: "equiv-b"})
+      now = DateTime.utc_now()
+
+      # {site, token, host, channel, crawler, anomalous, minutes ago, ip hash}
+      visits = [
+        {a, "web-new", "a.example", "web", false, false, 1, "h1"},
+        {a, "null-new", "a.example", nil, false, false, 3, "h2"},
+        {a, "web-old", "b.example", "web", false, true, 60 * 30, "h1"},
+        {a, "crawler", "a.example", "web", true, false, 20, nil},
+        {b, "ai-run", "b.example", "ai", false, false, 2, "h3"},
+        {b, "cli-run", "b.example", "cli", false, false, 90, "h3"},
+        {b, "null-old", "a.example", nil, true, true, 60 * 50, "h4"}
+      ]
+
+      for {{site, token, host, channel, crawler, anomalous, minutes, hash}, i} <-
+            Enum.with_index(visits) do
+        {:ok, _} =
+          Ingest.submit_sync(
+            site,
+            payload(
+              site,
+              [
+                init_event(),
+                pageview_event(1, "/one", %{"url" => "https://#{host}/one"}),
+                pageview_event(2, "/two", %{"url" => "https://#{host}/two"}),
+                click_event()
+              ],
+              token: token
+            ),
+            received_at: now
+          )
+
+        at = DateTime.add(now, -minutes, :minute)
+        # Distinct last-seen times, so "the 25 most recent" has one answer.
+        seen = DateTime.add(at, i, :second)
+
+        Repo.update_all(from(s in Session, where: s.token == ^token),
+          set: [
+            channel: channel,
+            crawler: crawler,
+            anomalous: anomalous,
+            started_at: at,
+            last_seen_at: seen,
+            ip_hash: hash,
+            project: if(channel in ["ai", "cli"], do: "agent", else: nil)
+          ]
+        )
+
+        Repo.update_all(
+          from(p in Pageview, join: s in assoc(p, :session), where: s.token == ^token),
+          set: [entered_at: at]
+        )
+
+        Repo.update_all(
+          from(e in Event, join: s in assoc(e, :session), where: s.token == ^token),
+          set: [occurred_at: at]
+        )
+      end
+
+      excluded = Repo.one(from(s in Session, where: s.token == "web-new", select: s.id))
+
+      scopes = [
+        Admin.scope(),
+        %{Admin.scope() | channel: "web"},
+        %{Admin.scope() | channel: "ai"},
+        %{Admin.scope() | domain: "a.example"},
+        %{Admin.scope() | project: "agent"},
+        %{Admin.scope() | origins: ["h1"]},
+        %{Admin.scope() | sessions: [excluded]},
+        %{Admin.scope() | channel: "web", sessions: [excluded], origins: ["h4"]}
+      ]
+
+      %{now: now, scopes: scopes}
+    end
+
+    test "counters/2", %{now: now, scopes: scopes} do
+      for scope <- scopes do
+        expected = reference_counters(scope, now)
+
+        assert Map.take(Admin.counters(scope, now), Map.keys(expected)) == expected,
+               inspect(scope)
+      end
+    end
+
+    test "active_now/2", %{now: now, scopes: scopes} do
+      for scope <- scopes do
+        expected = reference_active(scope, now)
+        live = Admin.active_now(scope, now)
+
+        assert Map.take(live, Map.keys(expected.totals)) == expected.totals, inspect(scope)
+        assert Enum.map(live.sessions_list, & &1.id) == expected.listed, inspect(scope)
+      end
+    end
+
+    defp reference_counters(scope, now) do
+      day = DateTime.add(now, -24, :hour)
+      hour = DateTime.add(now, -1, :hour)
+      minute = DateTime.add(now, -1, :minute)
+
+      sessions = reference_scope(from(s in Session, as: :session), scope)
+
+      pageviews =
+        reference_scope(from(p in Pageview, join: s in assoc(p, :session), as: :session), scope)
+
+      events =
+        reference_scope(from(e in Event, join: s in assoc(e, :session), as: :session), scope)
+
+      count = &Repo.aggregate(&1, :count)
+      since = fn q, field, at -> count.(from(r in q, where: field(r, ^field) > ^at)) end
+      where_session = fn dynamic -> count.(from([session: s] in sessions, where: ^dynamic)) end
+
+      %{
+        sessions: count.(sessions),
+        pageviews: count.(pageviews),
+        events: count.(events),
+        sessions_24h: since.(sessions, :started_at, day),
+        pageviews_24h: since.(pageviews, :entered_at, day),
+        events_24h: since.(events, :occurred_at, day),
+        sessions_1h: since.(sessions, :started_at, hour),
+        events_1h: since.(events, :occurred_at, hour),
+        events_1m: since.(events, :occurred_at, minute),
+        active_now:
+          where_session.(dynamic([session: s], s.last_seen_at > ^DateTime.add(now, -5, :minute))),
+        crawler_sessions: where_session.(dynamic([session: s], s.crawler)),
+        crawler_sessions_24h:
+          where_session.(dynamic([session: s], s.crawler and s.started_at > ^day)),
+        ai_sessions: where_session.(dynamic([session: s], s.channel == "ai")),
+        web_sessions:
+          where_session.(dynamic([session: s], is_nil(s.channel) or s.channel != "ai")),
+        anomalous_sessions: where_session.(dynamic([session: s], s.anomalous))
+      }
+    end
+
+    defp reference_active(scope, now) do
+      base =
+        from [session: s] in reference_scope(from(s in Session, as: :session), scope),
+          where: s.last_seen_at >= ^DateTime.add(now, -30, :minute)
+
+      totals =
+        Repo.one(
+          from [session: s] in base,
+            select: %{
+              sessions: count(s.id),
+              visitors: count(s.visitor_token, :distinct),
+              sites: count(s.site_id, :distinct),
+              crawlers: filter(count(s.id), s.crawler),
+              live_sessions:
+                filter(count(s.id), s.last_seen_at >= ^DateTime.add(now, -30, :second))
+            }
+        )
+
+      listed =
+        Repo.all(
+          from [session: s] in base, order_by: [desc: s.last_seen_at], limit: 25, select: s.id
+        )
+
+      %{totals: totals, listed: listed}
+    end
+
+    defp reference_scope(query, scope) do
+      query
+      |> then(fn q ->
+        case scope.origins do
+          [] -> q
+          origins -> where(q, [session: s], is_nil(s.ip_hash) or s.ip_hash not in ^origins)
+        end
+      end)
+      |> then(fn q ->
+        case scope.sessions do
+          [] -> q
+          ids -> where(q, [session: s], s.id not in ^ids)
+        end
+      end)
+      |> then(fn q -> if d = scope.domain, do: where(q, [session: s], s.host == ^d), else: q end)
+      |> then(fn q ->
+        if p = scope.project, do: where(q, [session: s], s.project == ^p), else: q
+      end)
+      |> then(fn q ->
+        case scope.channel do
+          "web" -> where(q, [session: s], coalesce(s.channel, "web") == "web")
+          "ai" -> where(q, [session: s], s.channel == "ai")
+          _ -> q
+        end
+      end)
     end
   end
 
