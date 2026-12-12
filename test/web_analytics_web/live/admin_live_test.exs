@@ -139,11 +139,12 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
     end
 
     test "the crawler toggle hides bot sessions without losing the crawler count", %{conn: conn} do
-      {:ok, live, html} = live(conn, ~p"/admin")
+      {:ok, live, html} = live_loaded(conn, ~p"/admin")
 
       assert html =~ "Crawlers shown"
 
-      html = live |> element("button", "Crawlers shown") |> render_click()
+      live |> element("button", "Crawlers shown") |> render_click()
+      html = render_async(live)
 
       assert_patch(live, ~p"/admin?nocrawl=1")
       assert html =~ "Crawlers filtered"

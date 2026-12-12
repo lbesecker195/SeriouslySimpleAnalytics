@@ -60,7 +60,7 @@
       >
         <.icon name="hero-cpu-chip" class="w-3 h-3" />
         {if @scope[:exclude_crawlers], do: "Crawlers filtered", else: "Crawlers shown"}
-        <span class="badge badge-xs">{num(@live.crawlers)}</span>
+        <span class="badge badge-xs">{if @live, do: num(@live.crawlers), else: "…"}</span>
       </button>
     </div>
 

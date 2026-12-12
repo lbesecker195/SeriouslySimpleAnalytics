@@ -81,7 +81,10 @@ defmodule WebAnalytics.Admin do
     end
   end
 
-  defp session_scoped?(scope), do: scoped?(scope) or scope[:channel] in ["web", "ai"]
+  defp session_scoped?(scope),
+    do:
+      scoped?(scope) or scope[:channel] in ["web", "ai"] or
+        Map.get(scope, :exclude_crawlers, false)
 
   defp apply_scope(query, scope) do
     query
