@@ -10,6 +10,7 @@ defmodule WebAnalytics.Analytics do
 
   import Ecto.Query
 
+  alias WebAnalytics.Parallel
   alias WebAnalytics.Repo
   alias WebAnalytics.Tracking.CursorPoint
   alias WebAnalytics.Tracking.Event
@@ -376,39 +377,50 @@ defmodule WebAnalytics.Analytics do
 
   @doc "Headline numbers for the selected range and filter state."
   def overview(f) do
-    totals =
-      Repo.one(
-        from s in sessions_scope(f),
-          select: %{
-            sessions: count(s.id),
-            visitors: count(s.visitor_token, :distinct),
-            users: count(s.user_id, :distinct),
-            pageviews: coalesce(sum(s.pageview_count), 0),
-            clicks: coalesce(sum(s.click_count), 0),
-            outbound: coalesce(sum(s.outbound_count), 0),
-            forms: coalesce(sum(s.form_count), 0),
-            dwell_ms: avg(s.dwell_ms),
-            active_ms: avg(s.active_ms),
-            max_scroll: avg(s.max_scroll_pct),
-            bounces: filter(count(s.id), s.dwell_ms < @bounce_dwell_ms)
-          }
-      ) || %{}
-
-    # Counted without either filter applied, so each toggle can say exactly how
-    # much traffic it is holding back — but through the same sessions_scope as
-    # everything else, so "how much" still means "how much of what you're
-    # looking at" rather than every host and project on the account. A
-    # hand-rolled query here once counted the whole account regardless of the
-    # host/project picker, so this badge could (and did) show more anomalies
-    # than the total session count on screen.
-    hidden =
-      Repo.one(
-        from s in sessions_scope(%{f | exclude_anomalies: false, exclude_crawlers: false}),
-          select: %{
-            anomalous: filter(count(s.id), s.anomalous and not s.crawler),
-            crawlers: filter(count(s.id), s.crawler and coalesce(s.channel, "web") == "web")
-          }
-      ) || %{anomalous: 0, crawlers: 0}
+    # Two independent full scans of this site's own range — one for the
+    # numbers on screen, one for what the filters are holding back — so they
+    # run concurrently rather than one after another. On a site where bot
+    # traffic outweighs real visits by a wide margin, each of these was
+    # seconds on its own; back to back, a single overview load could take
+    # longer than a reader would wait for the page.
+    %{totals: totals, hidden: hidden} =
+      Parallel.run(
+        totals: fn ->
+          Repo.one(
+            from s in sessions_scope(f),
+              select: %{
+                sessions: count(s.id),
+                visitors: count(s.visitor_token, :distinct),
+                users: count(s.user_id, :distinct),
+                pageviews: coalesce(sum(s.pageview_count), 0),
+                clicks: coalesce(sum(s.click_count), 0),
+                outbound: coalesce(sum(s.outbound_count), 0),
+                forms: coalesce(sum(s.form_count), 0),
+                dwell_ms: avg(s.dwell_ms),
+                active_ms: avg(s.active_ms),
+                max_scroll: avg(s.max_scroll_pct),
+                bounces: filter(count(s.id), s.dwell_ms < @bounce_dwell_ms)
+              }
+          ) || %{}
+        end,
+        hidden: fn ->
+          # Counted without either filter applied, so each toggle can say
+          # exactly how much traffic it is holding back — but through the
+          # same sessions_scope as everything else, so "how much" still
+          # means "how much of what you're looking at" rather than every
+          # host and project on the account. A hand-rolled query here once
+          # counted the whole account regardless of the host/project picker,
+          # so this badge could (and did) show more anomalies than the total
+          # session count on screen.
+          Repo.one(
+            from s in sessions_scope(%{f | exclude_anomalies: false, exclude_crawlers: false}),
+              select: %{
+                anomalous: filter(count(s.id), s.anomalous and not s.crawler),
+                crawlers: filter(count(s.id), s.crawler and coalesce(s.channel, "web") == "web")
+              }
+          ) || %{anomalous: 0, crawlers: 0}
+        end
+      )
 
     sessions = Map.get(totals, :sessions, 0)
 

@@ -10,10 +10,12 @@ defmodule WebAnalyticsWeb.DashboardLive do
 
   import WebAnalyticsWeb.DashboardComponents
 
+  alias WebAnalytics.Admin.Cache
   alias WebAnalytics.Analytics
   alias WebAnalytics.Analytics.Anomaly
   alias WebAnalytics.Geo
   alias WebAnalytics.Ingest.Crawler
+  alias WebAnalytics.Parallel
   alias WebAnalytics.Sites
 
   @tabs ~w(live overview users pages events metrics flow locations clicks forms sessions anomalies crawlers coverage heatmap)
@@ -37,6 +39,12 @@ defmodule WebAnalyticsWeb.DashboardLive do
   # and it runs on its own interval so it neither waits on that refresh nor
   # makes every other tab pay for a query it does not show.
   @live_ms 10_000
+
+  # How long a shared base-data result stays good for a second tab asking
+  # about the same site. Matches the smallest refresh interval, so a tab on
+  # its own timer never sees a number staler than it would have computed
+  # itself.
+  @shared_cache_ttl_ms @refresh_ms
 
   @impl true
   def mount(params, _session, socket) do
@@ -574,207 +582,229 @@ defmodule WebAnalyticsWeb.DashboardLive do
   defp load(socket) do
     filters = socket.assigns.filters
 
-    data =
-      %{
-        overview: Analytics.overview(filters),
-        projects: Analytics.projects(filters),
-        domains: Analytics.domains(filters),
-        channels: Analytics.channels(filters),
-        # For the banner every tab shows while narrowed to one user. Only then:
-        # unfiltered, there is no one to profile and no query to run.
-        user_profile: Analytics.user_profile(filters)
-      }
-      |> Map.merge(tab_data(socket.assigns.tab, filters, socket.assigns))
+    # These five run on every tab, however many are open on the same site, so
+    # they are worth sharing between them. Each is cached for one refresh
+    # cycle: a second tab asking within that window gets the answer the first
+    # tab already paid for instead of running the query again.
+    base_jobs = [
+      overview: fn -> cached({:overview, filters}, fn -> Analytics.overview(filters) end) end,
+      projects: fn -> cached({:projects, filters}, fn -> Analytics.projects(filters) end) end,
+      domains: fn -> cached({:domains, filters}, fn -> Analytics.domains(filters) end) end,
+      channels: fn -> cached({:channels, filters}, fn -> Analytics.channels(filters) end) end,
+      # For the banner every tab shows while narrowed to one user. Only then:
+      # unfiltered, there is no one to profile and no query to run.
+      user_profile: fn ->
+        cached({:user_profile, filters}, fn -> Analytics.user_profile(filters) end)
+      end
+    ]
 
+    data = parallel(base_jobs ++ tab_jobs(socket.assigns.tab, filters, socket.assigns))
     assign(socket, :data, data)
   end
 
-  defp tab_data("overview", filters, _assigns) do
-    %{
-      timeseries: Analytics.timeseries(filters),
-      pages: Analytics.pages(filters, 8),
-      referrers: Analytics.session_breakdown(filters, :referrer_host, 8),
-      browsers: Analytics.session_breakdown(filters, :browser, 6),
-      devices: Analytics.session_breakdown(filters, :device_type, 4),
-      anomalies: Analytics.anomaly_breakdown(filters)
-    }
+  defp tab_jobs("overview", filters, _assigns) do
+    [
+      timeseries: fn -> Analytics.timeseries(filters) end,
+      pages: fn -> Analytics.pages(filters, 8) end,
+      referrers: fn -> Analytics.session_breakdown(filters, :referrer_host, 8) end,
+      browsers: fn -> Analytics.session_breakdown(filters, :browser, 6) end,
+      devices: fn -> Analytics.session_breakdown(filters, :device_type, 4) end,
+      anomalies: fn -> Analytics.anomaly_breakdown(filters) end
+    ]
   end
 
   # Everyone identified, or — narrowed to one user — what that user did: their
   # events as a timeline, what they did most, and the numbers they reported.
-  defp tab_data("users", %{user: user} = filters, _assigns) when is_binary(user) do
-    %{
-      recent_events: Analytics.recent_events(filters, 60),
-      events: Analytics.events(filters, 12),
-      metrics: Analytics.metrics(filters),
-      sessions: Analytics.recent_sessions(filters, 20)
-    }
+  defp tab_jobs("users", %{user: user} = filters, _assigns) when is_binary(user) do
+    [
+      recent_events: fn -> Analytics.recent_events(filters, 60) end,
+      events: fn -> Analytics.events(filters, 12) end,
+      metrics: fn -> Analytics.metrics(filters) end,
+      sessions: fn -> Analytics.recent_sessions(filters, 20) end
+    ]
   end
 
-  defp tab_data("users", filters, assigns) do
-    %{users: Analytics.users(filters, 100, assigns.user_sort)}
+  defp tab_jobs("users", filters, assigns) do
+    [users: fn -> Analytics.users(filters, 100, assigns.user_sort) end]
   end
 
-  defp tab_data("pages", filters, _assigns) do
-    %{
-      pages: Analytics.pages(filters, 50),
-      scroll: Analytics.scroll_distribution(filters),
-      entries: Analytics.entries(filters),
-      exits: Analytics.exits(filters)
-    }
+  defp tab_jobs("pages", filters, _assigns) do
+    [
+      pages: fn -> Analytics.pages(filters, 50) end,
+      scroll: fn -> Analytics.scroll_distribution(filters) end,
+      entries: fn -> Analytics.entries(filters) end,
+      exits: fn -> Analytics.exits(filters) end
+    ]
   end
 
-  defp tab_data("locations", filters, assigns) do
-    %{
-      coverage: Analytics.geo_coverage(filters),
-      locations: Analytics.locations(filters, assigns.location_level, 50),
-      countries: Analytics.locations(filters, :country, 10),
-      cities: Analytics.locations(filters, :city, 10)
-    }
+  defp tab_jobs("locations", filters, assigns) do
+    [
+      coverage: fn -> Analytics.geo_coverage(filters) end,
+      locations: fn -> Analytics.locations(filters, assigns.location_level, 50) end,
+      countries: fn -> Analytics.locations(filters, :country, 10) end,
+      cities: fn -> Analytics.locations(filters, :city, 10) end
+    ]
   end
 
-  defp tab_data("events", filters, assigns) do
+  # `events` is pulled up front because `selected` is derived from it — a name
+  # that no longer appears in the range would otherwise show an empty
+  # breakdown next to a populated list, which reads as a bug rather than as a
+  # stale link. The three keys that depend on `selected` still run
+  # concurrently with each other and with every other tab's jobs.
+  defp tab_jobs("events", filters, assigns) do
     events = Analytics.events(filters, 50)
 
-    # A name that no longer appears in the range would otherwise show an empty
-    # breakdown next to a populated list, which reads as a bug rather than as a
-    # stale link.
     selected =
       assigns.selected_event && Enum.find(events, &(&1.name == assigns.selected_event))
 
-    %{
-      events: events,
-      recent_events: Analytics.recent_events(filters, 40),
-      selected_event: selected,
-      event_attributes: selected && Analytics.event_attributes(filters, selected.name),
-      event_series: selected && Analytics.event_timeseries(filters, selected.name)
-    }
+    [
+      events: fn -> events end,
+      recent_events: fn -> Analytics.recent_events(filters, 40) end,
+      selected_event: fn -> selected end,
+      event_attributes: fn -> selected && Analytics.event_attributes(filters, selected.name) end,
+      event_series: fn -> selected && Analytics.event_timeseries(filters, selected.name) end
+    ]
   end
 
-  defp tab_data("flow", filters, %{flow_mode: "events"} = assigns) do
-    %{
-      event_flow: Analytics.event_flow(filters, 18),
-      event_entries: Analytics.event_entries(filters),
-      event_exits: Analytics.event_exits(filters),
-      events: Analytics.events(filters, 30),
-      sequences:
+  defp tab_jobs("flow", filters, %{flow_mode: "events"} = assigns) do
+    [
+      event_flow: fn -> Analytics.event_flow(filters, 18) end,
+      event_entries: fn -> Analytics.event_entries(filters) end,
+      event_exits: fn -> Analytics.event_exits(filters) end,
+      events: fn -> Analytics.events(filters, 30) end,
+      sequences: fn ->
         assigns.selected_event && Analytics.event_sequences(filters, assigns.selected_event, 8)
-    }
+      end
+    ]
   end
 
-  defp tab_data("flow", filters, assigns) do
-    %{
-      flow: Analytics.flow(filters, 18),
-      journeys: Analytics.journeys(filters, 12),
-      flow_coverage: Analytics.flow_coverage(filters, 18),
-      entries: Analytics.entries(filters),
-      exits: Analytics.exits(filters),
-      navigation:
-        assigns.selected_page && Analytics.navigation_summary(filters, assigns.selected_page),
-      pages: Analytics.pages(filters, 20)
-    }
+  defp tab_jobs("flow", filters, assigns) do
+    [
+      flow: fn -> Analytics.flow(filters, 18) end,
+      journeys: fn -> Analytics.journeys(filters, 12) end,
+      flow_coverage: fn -> Analytics.flow_coverage(filters, 18) end,
+      entries: fn -> Analytics.entries(filters) end,
+      exits: fn -> Analytics.exits(filters) end,
+      navigation: fn ->
+        assigns.selected_page && Analytics.navigation_summary(filters, assigns.selected_page)
+      end,
+      pages: fn -> Analytics.pages(filters, 20) end
+    ]
   end
 
-  defp tab_data("clicks", filters, assigns) do
-    %{
-      clicks: Analytics.clicks(filters, assigns.click_group, 30),
-      # The same clicks under four labellings, side by side. One at a time
-      # meant clicking through the switcher to find out which way of naming an
-      # element your markup actually supports — and on a page with no ids, or
-      # no classes, that is three empty lists to discover one at a time.
-      click_breakdowns:
-        Map.new([:name, :id, :class, :selector], fn group ->
-          {group, Analytics.clicks(filters, group, 8)}
-        end),
-      outbound: Analytics.outbound_links(filters, 20),
-      click_types: Analytics.click_types(filters)
-    }
+  defp tab_jobs("clicks", filters, assigns) do
+    [
+      clicks: fn -> Analytics.clicks(filters, assigns.click_group, 30) end,
+      # The same clicks under four labellings, side by side, computed
+      # concurrently rather than one after another: a page with no ids or no
+      # classes used to pay for three empty lists one at a time.
+      click_breakdowns: fn ->
+        parallel(
+          Enum.map([:name, :id, :class, :selector], fn group ->
+            {group, fn -> Analytics.clicks(filters, group, 8) end}
+          end)
+        )
+      end,
+      outbound: fn -> Analytics.outbound_links(filters, 20) end,
+      click_types: fn -> Analytics.click_types(filters) end
+    ]
   end
 
-  defp tab_data("forms", filters, _assigns) do
-    %{
-      form_summary: Analytics.form_summary(filters),
-      recent_forms: Analytics.recent_forms(filters, 20)
-    }
+  defp tab_jobs("forms", filters, _assigns) do
+    [
+      form_summary: fn -> Analytics.form_summary(filters) end,
+      recent_forms: fn -> Analytics.recent_forms(filters, 20) end
+    ]
   end
 
-  defp tab_data("sessions", filters, _assigns) do
-    %{
-      sessions: Analytics.recent_sessions(filters, 60),
-      anomalies: Analytics.anomaly_breakdown(filters)
-    }
+  defp tab_jobs("sessions", filters, _assigns) do
+    [
+      sessions: fn -> Analytics.recent_sessions(filters, 60) end,
+      anomalies: fn -> Analytics.anomaly_breakdown(filters) end
+    ]
   end
 
-  defp tab_data("metrics", filters, assigns) do
+  # `metrics` is pulled up front because `selected_metric` — the chosen key if
+  # it still has numbers in this range, otherwise the one reported most — is
+  # derived from it. A stale ?metric= from a shared link should land on
+  # something rather than on an empty chart naming a key that is not there.
+  defp tab_jobs("metrics", filters, assigns) do
     metrics = Analytics.metrics(filters)
+    selected = Enum.find(metrics, &(&1.key == assigns.metric)) || List.first(metrics)
 
-    # The chosen key if it still has numbers in this range, otherwise the one
-    # reported most. A stale ?metric= from a shared link should land on
-    # something rather than on an empty chart naming a key that is not there.
-    selected =
-      Enum.find(metrics, &(&1.key == assigns.metric)) || List.first(metrics)
-
-    %{
-      metrics: metrics,
-      selected_metric: selected,
-      metric_series:
+    [
+      metrics: fn -> metrics end,
+      selected_metric: fn -> selected end,
+      metric_series: fn ->
         selected && Analytics.metric_series(filters, selected.key, granularity: assigns.grain)
-    }
+      end
+    ]
   end
 
-  defp tab_data("anomalies", filters, _assigns) do
-    %{
-      anomalies: Analytics.anomaly_breakdown(filters),
-      anomaly_explanations: Anomaly.explanations(),
-      dwell: Analytics.dwell_distribution(filters),
-      anomalous_sessions: Analytics.anomalous_sessions(filters)
-    }
+  defp tab_jobs("anomalies", filters, _assigns) do
+    [
+      anomalies: fn -> Analytics.anomaly_breakdown(filters) end,
+      anomaly_explanations: fn -> Anomaly.explanations() end,
+      dwell: fn -> Analytics.dwell_distribution(filters) end,
+      anomalous_sessions: fn -> Analytics.anomalous_sessions(filters) end
+    ]
   end
 
-  defp tab_data("crawlers", filters, _assigns) do
-    %{
-      crawler_overview: Analytics.crawler_overview(filters),
-      crawlers_by_name: Analytics.crawlers_by_name(filters),
-      crawlers_by_kind: Analytics.crawlers_by_kind(filters),
-      crawler_pages: Analytics.crawler_pages(filters),
-      recent_crawlers: Analytics.recent_crawlers(filters)
-    }
+  defp tab_jobs("crawlers", filters, _assigns) do
+    [
+      crawler_overview: fn -> Analytics.crawler_overview(filters) end,
+      crawlers_by_name: fn -> Analytics.crawlers_by_name(filters) end,
+      crawlers_by_kind: fn -> Analytics.crawlers_by_kind(filters) end,
+      crawler_pages: fn -> Analytics.crawler_pages(filters) end,
+      recent_crawlers: fn -> Analytics.recent_crawlers(filters) end
+    ]
   end
 
-  defp tab_data("coverage", filters, _assigns) do
-    %{
-      tag_coverage: Analytics.tag_coverage(filters),
-      untagged_pages: Analytics.untagged_pages(filters),
-      untagged_clients: Analytics.untagged_clients(filters)
-    }
+  defp tab_jobs("coverage", filters, _assigns) do
+    [
+      tag_coverage: fn -> Analytics.tag_coverage(filters) end,
+      untagged_pages: fn -> Analytics.untagged_pages(filters) end,
+      untagged_clients: fn -> Analytics.untagged_clients(filters) end
+    ]
   end
 
-  defp tab_data("heatmap", filters, assigns) do
+  # `heatmap_pages` and the `path` derived from it are pulled up front because
+  # five of the six remaining keys depend on `path`; those five still run
+  # concurrently with each other.
+  defp tab_jobs("heatmap", filters, assigns) do
     pages = Analytics.heatmap_pages(filters, 50)
     path = assigns.selected_page || (pages != [] && List.first(pages).path)
 
-    %{
-      heat_pages: pages,
-      heat_path: path,
-      heat_dimensions: path && Analytics.page_dimensions(filters, path),
-      heat_devices: path && Analytics.heatmap_devices(filters, path),
-      heat_sessions:
+    [
+      heat_pages: fn -> pages end,
+      heat_path: fn -> path end,
+      heat_dimensions: fn -> path && Analytics.page_dimensions(filters, path) end,
+      heat_devices: fn -> path && Analytics.heatmap_devices(filters, path) end,
+      heat_sessions: fn ->
+        path && Analytics.sessions_for_page(filters, path, 40, assigns.heat_device)
+      end,
+      cursor_heat: fn ->
         path &&
-          Analytics.sessions_for_page(filters, path, 40, assigns.heat_device),
-      cursor_heat:
-        path &&
-          Analytics.cursor_heatmap(filters, path, assigns.heat_session, assigns.heat_device),
-      click_heat:
-        path &&
-          Analytics.click_heatmap(filters, path, assigns.heat_session, assigns.heat_device)
-    }
+          Analytics.cursor_heatmap(filters, path, assigns.heat_session, assigns.heat_device)
+      end,
+      click_heat: fn ->
+        path && Analytics.click_heatmap(filters, path, assigns.heat_session, assigns.heat_device)
+      end
+    ]
   end
 
   # Loaded by assign_live/1 on its own interval rather than here, so the five
   # second refresh does not run it too.
-  defp tab_data("live", _filters, _assigns), do: %{}
+  defp tab_jobs("live", _filters, _assigns), do: []
 
-  defp tab_data(_tab, _filters, _assigns), do: %{}
+  defp tab_jobs(_tab, _filters, _assigns), do: []
+
+  defp parallel(jobs), do: Parallel.run(jobs)
+
+  defp cached(key, fun) do
+    {value, _computed_at} = Cache.fetch(key, @shared_cache_ttl_ms, fun)
+    value
+  end
 
   # The filter bar's own data, kept out of the five second refresh.
   #
@@ -789,9 +819,17 @@ defmodule WebAnalyticsWeb.DashboardLive do
   end
 
   defp load_controls(socket) do
+    filters = socket.assigns.filters
+
+    data =
+      parallel(
+        dwell: fn -> Analytics.dwell_distribution(filters) end,
+        origins: fn -> Analytics.origins(filters) end
+      )
+
     socket
-    |> assign(:dwell, Analytics.dwell_distribution(socket.assigns.filters))
-    |> assign(:origins, Analytics.origins(socket.assigns.filters))
+    |> assign(:dwell, data.dwell)
+    |> assign(:origins, data.origins)
   end
 
   defp assign_live(socket) do
