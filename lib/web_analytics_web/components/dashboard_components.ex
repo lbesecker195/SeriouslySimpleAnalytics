@@ -709,16 +709,42 @@ defmodule WebAnalyticsWeb.DashboardComponents do
         {@empty}
       </div>
 
-      <div
-        :if={@max > 0}
-        class="grid gap-px rounded overflow-hidden border border-base-300/60"
-        style={"grid-template-columns: repeat(#{@grid}, minmax(0, 1fr)); aspect-ratio: #{@ratio};"}
-      >
-        <div
-          :for={{x, y} <- @cells}
-          style={cell_style(Map.get(@lookup, {x, y}, 0), @max, @hue)}
-          title={cell_title(Map.get(@lookup, {x, y}, 0))}
-        />
+      <div :if={@max > 0} class="space-y-1">
+        <div class="flex gap-2">
+          <div class="relative w-7 shrink-0">
+            <span
+              :for={pct <- 0..100//10}
+              class="absolute right-1 -translate-y-1/2 text-[9px] tabular-nums text-base-content/40"
+              style={"top: #{pct}%;"}
+            >
+              {pct}%
+            </span>
+          </div>
+
+          <div
+            class="grid gap-px rounded overflow-hidden border border-base-300/60 flex-1 min-w-0"
+            style={"grid-template-columns: repeat(#{@grid}, minmax(0, 1fr)); aspect-ratio: #{@ratio};"}
+          >
+            <div
+              :for={{x, y} <- @cells}
+              style={cell_style(Map.get(@lookup, {x, y}, 0), @max, @hue)}
+              title={cell_title(Map.get(@lookup, {x, y}, 0))}
+            />
+          </div>
+        </div>
+
+        <div class="flex gap-2">
+          <div class="w-7 shrink-0" />
+          <div class="relative h-3 flex-1 min-w-0">
+            <span
+              :for={pct <- 0..100//10}
+              class="absolute -translate-x-1/2 text-[9px] tabular-nums text-base-content/40"
+              style={"left: #{pct}%;"}
+            >
+              {pct}%
+            </span>
+          </div>
+        </div>
       </div>
     </div>
     """
