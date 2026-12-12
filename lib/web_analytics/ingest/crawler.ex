@@ -62,6 +62,7 @@ defmodule WebAnalytics.Ingest.Crawler do
 
     # -- Link unfurlers ------------------------------------------------------
     {~r/facebookexternalhit|facebot/i, "preview", "Facebook"},
+    {~r/meta-webindexer/i, "preview", "Meta WebIndexer"},
     {~r/Twitterbot/i, "preview", "Twitterbot"},
     {~r/Slackbot|Slack-ImgProxy/i, "preview", "Slackbot"},
     {~r/Discordbot/i, "preview", "Discordbot"},

@@ -47,6 +47,13 @@ defmodule WebAnalytics.Ingest.CrawlerTest do
       assert %{kind: "preview", name: "Slackbot"} = Crawler.classify("Slackbot-LinkExpanding 1.0")
       assert %{kind: "preview", name: "Facebook"} = Crawler.classify("facebookexternalhit/1.1")
 
+      assert %{kind: "preview", name: "Meta WebIndexer"} =
+               Crawler.classify(
+                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " <>
+                   "Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 " <>
+                   "(+https://developers.facebook.com/docs/sharing/webmasters/crawler))"
+               )
+
       assert %{kind: "seo", name: "AhrefsBot"} =
                Crawler.classify("Mozilla/5.0 (compatible; AhrefsBot/7.0)")
 
