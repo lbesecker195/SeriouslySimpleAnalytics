@@ -201,4 +201,22 @@ defmodule WebAnalyticsWeb.CollectControllerTest do
     assert response(conn, 204)
     assert get_resp_header(conn, "access-control-allow-headers") == ["content-type"]
   end
+
+  test "a preflight reflects whatever headers the browser actually asks for", %{conn: conn} do
+    # Android WebView adds X-Requested-With to every request a page cannot
+    # remove it from. A fixed "content-type" allow-list passes the preflight
+    # itself but makes the browser block the real beacon that follows,
+    # silently losing every visit read through an in-app browser.
+    conn =
+      conn
+      |> put_req_header("origin", "https://tracked-site.example")
+      |> put_req_header("access-control-request-headers", "content-type, x-requested-with")
+      |> options(~p"/api/v1/collect")
+
+    assert response(conn, 204)
+
+    assert get_resp_header(conn, "access-control-allow-headers") == [
+             "content-type, x-requested-with"
+           ]
+  end
 end
