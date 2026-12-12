@@ -9,3 +9,8 @@ Operator-facing Mix tasks — things deliberately kept as shell commands rather 
 - `geoip.download.ex` — fetches the free DB-IP city-level GeoIP database into `priv/geoip/` (gitignored, re-downloaded monthly).
 
 Run `mix help <task_name>` for full usage on any of these.
+
+## See it live
+
+- [web analytics with one URL](https://seriouslysimpleanalytics.com/): the service this code runs
+- [create a free analytics account](https://seriouslysimpleanalytics.com/users/register): a new account
