@@ -295,9 +295,9 @@ defmodule WebAnalyticsWeb.AdminLive do
 
   defp origins_param(_), do: []
 
-  # Anything but the two known channels means "all of them", so a hand-edited
+  # Anything but the known channels means "all of them", so a hand-edited
   # parameter lands on the first tab rather than on an empty page.
-  defp channel_param(value) when value in ["web", "ai"], do: value
+  defp channel_param(value) when value in ["web", "ai", "bots"], do: value
   defp channel_param(_), do: nil
 
   defp channels, do: Admin.channels()
@@ -305,6 +305,7 @@ defmodule WebAnalyticsWeb.AdminLive do
   def channel_tab_label(nil), do: "All"
   def channel_tab_label("web"), do: "Web"
   def channel_tab_label("ai"), do: "AI"
+  def channel_tab_label("bots"), do: "Bots"
 
   defp sessions_param(nil), do: []
 
