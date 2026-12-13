@@ -152,8 +152,8 @@
         </div>
 
         <% live_users? = Enum.any?(@live.sessions_list, & &1.user_id) %>
-        <div class="overflow-x-auto">
-          <table class="table table-xs">
+        <div class="overflow-x-auto max-h-96 overflow-y-auto">
+          <table class="table table-xs table-pin-rows">
             <thead>
               <tr>
                 <th title="Untick to leave this session out of the report"></th>

@@ -617,7 +617,7 @@ defmodule WebAnalytics.AdminTest do
           )
 
         at = DateTime.add(now, -minutes, :minute)
-        # Distinct last-seen times, so "the 25 most recent" has one answer.
+        # Distinct last-seen times, so "the most recent" has one answer.
         seen = DateTime.add(at, i, :second)
 
         Repo.update_all(from(s in Session, where: s.token == ^token),
@@ -737,7 +737,7 @@ defmodule WebAnalytics.AdminTest do
 
       listed =
         Repo.all(
-          from [session: s] in base, order_by: [desc: s.last_seen_at], limit: 25, select: s.id
+          from [session: s] in base, order_by: [desc: s.last_seen_at], limit: 200, select: s.id
         )
 
       %{totals: totals, listed: listed}
