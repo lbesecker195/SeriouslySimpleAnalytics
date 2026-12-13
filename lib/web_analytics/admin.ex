@@ -257,6 +257,9 @@ defmodule WebAnalytics.Admin do
   # questions — how busy is it, and is anything happening right now.
   @active_window_ms 30 * 60 * 1000
   @live_window_ms 30 * 1000
+  # High enough that a busy half hour is still shown in full — the table
+  # scrolls rather than the deployment losing visits off the bottom of it.
+  @live_list_limit 200
 
   @doc """
   Who is on the deployment right now, across every account.
@@ -270,7 +273,7 @@ defmodule WebAnalytics.Admin do
     live_since = DateTime.add(now, -@live_window_ms, :millisecond)
 
     # One pass over the active sessions, and everything else — the totals, the
-    # sparkline, which 25 to list — worked out from those rows. Finding them
+    # sparkline, which to list — worked out from those rows. Finding them
     # means a sequential scan of sessions whatever the query looks like (no
     # index covers last_seen_at), so this was three of those scans per tick;
     # the rows themselves are only the last thirty minutes' worth.
@@ -300,7 +303,7 @@ defmodule WebAnalytics.Admin do
     listed =
       active
       |> Enum.sort_by(& &1.last_seen_at, {:desc, DateTime})
-      |> Enum.take(25)
+      |> Enum.take(@live_list_limit)
       |> Enum.map(& &1.id)
 
     # Crawler reporting deliberately ignores `exclude_crawlers`, same as
@@ -358,8 +361,8 @@ defmodule WebAnalytics.Admin do
   # panel was showing every column except the one with the answer in it.
   #
   # Two small queries against the listed ids rather than a join on the main
-  # one, so the panel's own limit bounds the work: at most twenty-five rows,
-  # whatever the deployment is doing.
+  # one, so the panel's own limit bounds the work: at most @live_list_limit
+  # rows, whatever the deployment is doing.
   defp with_events([]), do: []
 
   defp with_events(sessions) do
