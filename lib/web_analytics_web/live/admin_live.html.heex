@@ -27,12 +27,14 @@
       </div>
     </div>
 
-    <%!-- Web and AI are two products sharing one deployment, and almost every
-    number below means something different for each: a crawler is noise in a
-    website report and the subject of an AI one, dwell is reading time on a
-    page and wall-clock on a tool run. One page mixing them answered neither
-    question, so the channel is a tab rather than a filter — the scope carries
-    it, so every panel narrows at once. --%>
+    <%!-- Web, AI and Bots are three products sharing one deployment, and almost
+    every number below means something different for each: a crawler is noise
+    in a website report, automated traffic is the subject of the Bots one, and
+    dwell is reading time on a page versus wall-clock on a tool run. One page
+    mixing them answered none of those questions, so the channel is a tab
+    rather than a filter — the scope carries it, so every panel narrows at
+    once. Web means a human specifically: a crawler fetching your pages is
+    always a Bots-tab visit, never a Web one, however it is otherwise tagged. --%>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div role="tablist" class="tabs tabs-bordered">
         <button
@@ -50,7 +52,7 @@
       </div>
 
       <button
-        :if={@scope[:channel] != "bots"}
+        :if={@scope[:channel] not in ["web", "bots"]}
         phx-click="toggle_crawlers"
         class={[
           "btn btn-xs gap-2",
@@ -724,11 +726,12 @@
     </div>
 
     <div :if={@detail} class="grid lg:grid-cols-2 gap-6">
-      <%!-- A crawler is something fetching a website. An AI tool that honestly
-      declares itself automated is the data here, not noise in front of it, so
-      this table is a web concern. --%>
+      <%!-- An AI tool that honestly declares itself automated is the data on
+      the AI tab, not noise in front of it, so this table has nothing to say
+      there — and the Web tab is crawler-free by definition, so it would only
+      ever show "none yet" there too. --%>
       <section
-        :if={@scope[:channel] != "ai"}
+        :if={@scope[:channel] not in ["ai", "web"]}
         class="rounded-box bg-base-100 border border-base-300 p-5"
       >
         <h2 class="text-sm font-medium mb-3">Crawlers, 30 days</h2>

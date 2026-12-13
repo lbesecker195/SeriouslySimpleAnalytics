@@ -178,6 +178,24 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
       refute html =~ "Crawlers shown"
     end
 
+    test "the Web tab shows humans only, not the crawler mixed in alongside them", %{
+      conn: conn
+    } do
+      {:ok, live, _html} = live_loaded(conn, ~p"/admin")
+
+      live |> element("button", "Web") |> render_click()
+      html = render_async(live)
+
+      assert_patch(live, ~p"/admin?channel=web")
+
+      counters = :sys.get_state(live.pid).socket.assigns.counters
+      assert counters.sessions == 1
+      refute html =~ "ClaudeBot"
+      # Same reasoning as the Bots tab: the tab already has a fixed answer to
+      # "crawler or not", so the toggle has nothing to do here.
+      refute html =~ "Crawlers shown"
+    end
+
     test "refreshes counters on a tick without reloading the tables", %{conn: conn, site: site} do
       {:ok, live, _html} = live_loaded(conn, ~p"/admin")
 

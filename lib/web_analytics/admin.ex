@@ -123,19 +123,30 @@ defmodule WebAnalytics.Admin do
     # none for the expression: it guessed 0.5% of sessions for the coalesce
     # when nine in ten match, chose a nested loop on that guess, and probed
     # the pageviews index once per session — 1.9M buffers for one count.
+    # Web means a human on a website: a crawler fetches pages the same way a
+    # browser does, so it would otherwise pass the channel check and count as
+    # "web" traffic right alongside the person it is indistinguishable from
+    # without the separate crawler flag.
     |> then(fn q ->
       case scope[:channel] do
-        "web" -> where(q, [session: s], is_nil(s.channel) or s.channel == "web")
-        "ai" -> where(q, [session: s], s.channel == "ai")
-        "bots" -> where(q, [session: s], s.crawler)
-        _ -> q
+        "web" ->
+          where(q, [session: s], (is_nil(s.channel) or s.channel == "web") and not s.crawler)
+
+        "ai" ->
+          where(q, [session: s], s.channel == "ai")
+
+        "bots" ->
+          where(q, [session: s], s.crawler)
+
+        _ ->
+          q
       end
     end)
     |> then(fn q ->
-      # Skipped on the Bots tab: it already asks for crawler = true above, and
-      # "exclude crawlers" on top of that would just be a contradiction that
-      # zeroes the tab out rather than a filter that means anything there.
-      if Map.get(scope, :exclude_crawlers, false) and scope[:channel] != "bots" do
+      # Skipped on the Web and Bots tabs: both already have their own fixed
+      # answer to "crawler or not" above, so the toggle would either repeat a
+      # filter that is already applied or contradict one that defines the tab.
+      if Map.get(scope, :exclude_crawlers, false) and scope[:channel] not in ["web", "bots"] do
         where(q, [session: s], not s.crawler)
       else
         q

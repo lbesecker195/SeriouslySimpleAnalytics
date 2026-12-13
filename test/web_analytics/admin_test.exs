@@ -140,6 +140,16 @@ defmodule WebAnalytics.AdminTest do
       assert Admin.counters(%{Admin.scope() | channel: "ai"}).sessions == 1
     end
 
+    test "web means a human, so a crawler fetching the same pages doesn't count" do
+      WebAnalytics.Repo.update_all(
+        from(s in WebAnalytics.Tracking.Session, where: s.token == "web-one"),
+        set: [crawler: true, crawler_name: "GPTBot"]
+      )
+
+      assert Admin.counters(%{Admin.scope() | channel: "web"}).sessions == 0
+      assert Admin.counters(%{Admin.scope() | channel: "bots"}).sessions == 1
+    end
+
     test "a session recorded before the channel column existed counts as web" do
       # Null means web everywhere else in this codebase, and this screen must
       # not be the one place that disagrees.
@@ -753,7 +763,7 @@ defmodule WebAnalytics.AdminTest do
       end)
       |> then(fn q ->
         case scope.channel do
-          "web" -> where(q, [session: s], coalesce(s.channel, "web") == "web")
+          "web" -> where(q, [session: s], coalesce(s.channel, "web") == "web" and not s.crawler)
           "ai" -> where(q, [session: s], s.channel == "ai")
           _ -> q
         end
