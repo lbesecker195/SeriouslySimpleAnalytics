@@ -12,3 +12,8 @@ Tests for the domain layer.
 - `normalizer_test.exs` — beacon payload validation and normalization.
 - `rate_limiter_test.exs` — the rate limiter.
 - `tag_coverage_test.exs` — what the browser tag missed, cross-checked against the server-side crawler-visit plug.
+
+## See it live
+
+- [Seriously Simple Analytics](https://seriouslysimpleanalytics.com/): the service this code runs
+- [AI crawler analytics](https://seriouslysimpleanalytics.com/ai-crawler-analytics): which AI crawlers visit, and what they read

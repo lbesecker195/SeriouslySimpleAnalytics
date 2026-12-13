@@ -13,3 +13,8 @@ Everything that talks to the outside world.
 - `client_ip.ex` — extracts a request's real client IP, accounting for trusted proxy headers.
 - `telemetry.ex` — `:telemetry` metrics/reporters.
 - `user_auth.ex` — the `phx.gen.auth`-generated authentication plugs and `on_mount` hooks.
+
+## See it live
+
+- [Seriously Simple Analytics](https://seriouslysimpleanalytics.com/): the service this code runs
+- [analytics MCP server](https://seriouslysimpleanalytics.com/analytics-mcp-server): the same numbers, for an AI assistant

@@ -14,3 +14,8 @@ The domain layer — contexts and schemas, no HTTP or LiveView knowledge.
 - `tracking/` — the Ecto schemas a beacon eventually becomes: sessions, pageviews, events, form captures, cursor points.
 
 Top-level context modules (`accounts.ex`, `admin.ex`, `analytics.ex`, `api_keys.ex`, `geo.ex`, `ingest.ex`, `mailer.ex`, `sites.ex`) are the public API into each of those; `application.ex` is the OTP supervision tree, `repo.ex` the Ecto repo, `rate_limiter.ex` and `license.ex` stand alone.
+
+## See it live
+
+- [Seriously Simple Analytics](https://seriouslysimpleanalytics.com/): the service this code runs
+- [analytics for AI tools](https://seriouslysimpleanalytics.com/AI-Analytics-llms-txt): for agents and tools that have no browser

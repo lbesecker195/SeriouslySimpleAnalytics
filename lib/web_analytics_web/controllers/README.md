@@ -9,3 +9,8 @@
 - `mcp_controller.ex` — the MCP server's Streamable HTTP transport at `/mcp`.
 - `user_session_controller.ex` — login/logout.
 - `error_html.ex` / `error_json.ex` — standard Phoenix error-view rendering.
+
+## See it live
+
+- [web analytics with one URL](https://seriouslysimpleanalytics.com/): the service this code runs
+- [set-up instructions for AI agents](https://seriouslysimpleanalytics.com/llms.txt): how an agent sets this up by itself
