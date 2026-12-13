@@ -159,6 +159,25 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
       assert html =~ "Crawlers shown"
     end
 
+    test "the Bots tab narrows every panel to crawler traffic", %{conn: conn} do
+      {:ok, live, html} = live_loaded(conn, ~p"/admin")
+
+      assert html =~ "Bots"
+
+      live |> element("button", "Bots") |> render_click()
+      html = render_async(live)
+
+      assert_patch(live, ~p"/admin?channel=bots")
+
+      counters = :sys.get_state(live.pid).socket.assigns.counters
+      assert counters.sessions == 1
+      assert counters.crawler_sessions == 1
+      assert html =~ "ClaudeBot"
+      # The toggle for excluding crawlers from the other tabs makes no sense
+      # once the tab itself is crawlers-only, so it is not offered here.
+      refute html =~ "Crawlers shown"
+    end
+
     test "refreshes counters on a tick without reloading the tables", %{conn: conn, site: site} do
       {:ok, live, _html} = live_loaded(conn, ~p"/admin")
 

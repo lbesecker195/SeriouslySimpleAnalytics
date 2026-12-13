@@ -44,7 +44,7 @@ defmodule WebAnalytics.Admin do
     }
 
   @doc "The channels the admin page can be narrowed to, in tab order."
-  def channels, do: [nil, "web", "ai"]
+  def channels, do: [nil, "web", "ai", "bots"]
 
   @doc "Whether anything is narrowing the view."
   # The channel is deliberately not counted. It is a tab rather than a filter,
@@ -83,7 +83,7 @@ defmodule WebAnalytics.Admin do
 
   defp session_scoped?(scope),
     do:
-      scoped?(scope) or scope[:channel] in ["web", "ai"] or
+      scoped?(scope) or scope[:channel] in ["web", "ai", "bots"] or
         Map.get(scope, :exclude_crawlers, false)
 
   defp apply_scope(query, scope) do
@@ -127,11 +127,15 @@ defmodule WebAnalytics.Admin do
       case scope[:channel] do
         "web" -> where(q, [session: s], is_nil(s.channel) or s.channel == "web")
         "ai" -> where(q, [session: s], s.channel == "ai")
+        "bots" -> where(q, [session: s], s.crawler)
         _ -> q
       end
     end)
     |> then(fn q ->
-      if Map.get(scope, :exclude_crawlers, false) do
+      # Skipped on the Bots tab: it already asks for crawler = true above, and
+      # "exclude crawlers" on top of that would just be a contradiction that
+      # zeroes the tab out rather than a filter that means anything there.
+      if Map.get(scope, :exclude_crawlers, false) and scope[:channel] != "bots" do
         where(q, [session: s], not s.crawler)
       else
         q

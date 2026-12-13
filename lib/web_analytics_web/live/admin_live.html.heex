@@ -50,6 +50,7 @@
       </div>
 
       <button
+        :if={@scope[:channel] != "bots"}
         phx-click="toggle_crawlers"
         class={[
           "btn btn-xs gap-2",

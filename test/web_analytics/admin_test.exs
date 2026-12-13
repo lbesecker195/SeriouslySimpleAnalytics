@@ -226,6 +226,61 @@ defmodule WebAnalytics.AdminTest do
     end
   end
 
+  describe "the bots channel" do
+    setup do
+      site = site_fixture(%{key: "bots-scope"})
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(site, [init_event(), pageview_event(1, "/human-page")], token: "human-one"),
+          received_at: DateTime.utc_now()
+        )
+
+      {:ok, _} =
+        Ingest.submit_sync(
+          site,
+          payload(
+            site,
+            [
+              init_event(%{
+                "ua" => "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+              }),
+              pageview_event(1, "/bot-page")
+            ],
+            token: "bot-one"
+          ),
+          received_at: DateTime.utc_now()
+        )
+
+      %{site: site}
+    end
+
+    test "sees only crawler sessions, same as the exclude_crawlers toggle inverted" do
+      assert Admin.counters(%{Admin.scope() | channel: "bots"}).sessions == 1
+      assert Admin.counters(%{Admin.scope() | channel: "bots"}).crawler_sessions == 1
+    end
+
+    test "the tab is not treated as a filter" do
+      refute Admin.scoped?(%{Admin.scope() | channel: "bots"})
+    end
+
+    test "it reaches the panels, not just the counters" do
+      detail = Admin.detail(%{Admin.scope() | channel: "bots"})
+
+      assert Enum.any?(detail.top_paths, &(&1.path == "/bot-page"))
+      refute Enum.any?(detail.top_paths, &(&1.path == "/human-page"))
+    end
+
+    test "exclude_crawlers is ignored rather than zeroing the tab out" do
+      # A toggle left on from another tab would otherwise contradict the tab
+      # itself — "only crawlers" and "no crawlers" at once — and silently show
+      # nothing instead of the crawler traffic the tab is for.
+      scope = %{Admin.scope() | channel: "bots", exclude_crawlers: true}
+      assert Admin.counters(scope).sessions == 1
+    end
+  end
+
   describe "referrers on the session lists" do
     test "carries the referring host, and says Direct when there is none" do
       site = site_fixture(%{key: "referrers"})
