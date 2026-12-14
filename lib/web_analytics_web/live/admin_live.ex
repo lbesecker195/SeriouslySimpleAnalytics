@@ -24,7 +24,7 @@ defmodule WebAnalyticsWeb.AdminLive do
   # Only the one component: this module defines its own num/1 and duration/1,
   # and importing the rest would collide with them.
   import WebAnalyticsWeb.DashboardComponents,
-    only: [live_sparkline: 1, masked_ip: 1, referrer: 1, referrer_title: 1, user_chip: 1]
+    only: [live_sparkline: 1, masked_ip: 1, referrer: 1, referrer_title: 1, stat: 1, user_chip: 1]
 
   require Logger
 

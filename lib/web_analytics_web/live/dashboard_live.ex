@@ -19,6 +19,18 @@ defmodule WebAnalyticsWeb.DashboardLive do
   alias WebAnalytics.Sites
 
   @tabs ~w(live overview users pages events metrics flow locations clicks forms sessions anomalies crawlers coverage heatmap)
+
+  # For the tab bar only — @tabs above stays the flat list everything else
+  # (validation, event handling) matches against. Fifteen tabs in one row had
+  # no way to scan; grouping by what they're about does, without changing what
+  # a tab is or how navigating to one works.
+  @tab_groups [
+    {nil, ~w(live overview)},
+    {"Audience", ~w(users locations sessions)},
+    {"Content", ~w(pages flow heatmap)},
+    {"Engagement", ~w(events clicks forms)},
+    {"Quality", ~w(metrics anomalies crawlers coverage)}
+  ]
   @click_groups ~w(name id class text selector tag)
   @location_levels ~w(country region county city)
   @flow_modes ~w(pages events)
@@ -838,7 +850,7 @@ defmodule WebAnalyticsWeb.DashboardLive do
 
   # -- template helpers ----------------------------------------------------
 
-  defp tabs, do: @tabs
+  defp tab_groups, do: @tab_groups
   defp click_groups, do: @click_groups
   defp location_levels, do: @location_levels
 

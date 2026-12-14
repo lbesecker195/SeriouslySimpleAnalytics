@@ -116,26 +116,41 @@
 
       <div class="p-4 space-y-4">
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div
-            :for={
-              stat <- [
-                {"Active now", @live.live_sessions, "last 30 seconds"},
-                {"Active sessions", @live.sessions, "last 30 minutes"},
-                {"Visitors", @live.visitors, "last 30 minutes"},
-                {"Accounts", @live.sites, "with traffic in 30 min"},
-                {"Crawlers", @live.crawlers,
-                 if(@scope[:exclude_crawlers],
-                   do: "held back by the filter",
-                   else: "of the active sessions"
-                 )}
-              ]
+          <.stat
+            label="Active now"
+            value={num(@live.live_sessions)}
+            hint="last 30 seconds"
+            icon="hero-bolt"
+          />
+          <.stat
+            label="Active sessions"
+            value={num(@live.sessions)}
+            hint="last 30 minutes"
+            icon="hero-signal"
+          />
+          <.stat
+            label="Visitors"
+            value={num(@live.visitors)}
+            hint="last 30 minutes"
+            icon="hero-user"
+          />
+          <.stat
+            label="Accounts"
+            value={num(@live.sites)}
+            hint="with traffic in 30 min"
+            icon="hero-globe-alt"
+          />
+          <.stat
+            label="Crawlers"
+            value={num(@live.crawlers)}
+            hint={
+              if(@scope[:exclude_crawlers],
+                do: "held back by the filter",
+                else: "of the active sessions"
+              )
             }
-            class="rounded-box bg-base-200/50 border border-base-300 p-4"
-          >
-            <div class="text-xs text-base-content/60">{elem(stat, 0)}</div>
-            <div class="text-2xl font-semibold tabular-nums mt-1">{num(elem(stat, 1))}</div>
-            <div class="text-[11px] text-base-content/40 mt-0.5">{elem(stat, 2)}</div>
-          </div>
+            icon="hero-cpu-chip"
+          />
         </div>
 
         <.live_sparkline series={@live.series} />
@@ -274,135 +289,42 @@
     <section :if={@counters}>
       <h2 class="text-xs uppercase tracking-wide text-base-content/50 mb-3">Right now</h2>
       <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div
-          :for={
-            stat <- [
-              {"Active sessions", @counters.active_now, "seen in the last 5 minutes"},
-              {"Events / min", @counters.events_1m, "last 60 seconds"},
-              {"Events / hour", @counters.events_1h, "last 60 minutes"},
-              {"Sessions / hour", @counters.sessions_1h, "started in the last hour"},
-              {"Events today", @counters.events_24h, "last 24 hours"},
-              {"Sessions today", @counters.sessions_24h, "last 24 hours"}
-            ]
-          }
-          class="rounded-box bg-base-100 border border-base-300 p-4"
-        >
-          <div class="text-xs text-base-content/60">{elem(stat, 0)}</div>
-          <div class="text-2xl font-semibold tabular-nums mt-1">{num(elem(stat, 1))}</div>
-          <div class="text-[11px] text-base-content/40 mt-0.5">{elem(stat, 2)}</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- host -->
-    <section :if={!Admin.scoped?(@scope)}>
-      <h2 class="text-xs uppercase tracking-wide text-base-content/50 mb-3">
-        This server
-      </h2>
-      <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <!-- cpu -->
-        <div class="rounded-box bg-base-100 border border-base-300 p-4">
-          <div class="flex items-baseline justify-between">
-            <span class="text-xs text-base-content/60">CPU</span>
-            <span class="text-[11px] text-base-content/40">
-              {@cpu_count} {if @cpu_count == 1, do: "core", else: "cores"}
-            </span>
-          </div>
-          <div
-            :if={@cpu_util}
-            class={["text-2xl font-semibold tabular-nums mt-1", level(@cpu_util)]}
-          >
-            {@cpu_util}%
-          </div>
-          <div :if={is_nil(@cpu_util)} class="text-2xl font-semibold text-base-content/30 mt-1">
-            —
-          </div>
-          <div :if={@cpu_util} class="w-full bg-base-200 rounded-full h-1.5 mt-2 overflow-hidden">
-            <div
-              class={["h-full rounded-full", bar_colour(@cpu_util)]}
-              style={"width: #{@cpu_util}%"}
-            >
-            </div>
-          </div>
-          <div class="text-[11px] text-base-content/40 mt-1">
-            {cond do
-              @cpu_window -> "average over #{@cpu_window}s"
-              @cpu_sample == :unavailable -> "needs /proc — Linux only"
-              true -> "measuring…"
-            end}
-          </div>
-        </div>
-
-        <!-- memory -->
-        <div class="rounded-box bg-base-100 border border-base-300 p-4">
-          <div class="flex items-baseline justify-between">
-            <span class="text-xs text-base-content/60">Memory</span>
-            <span :if={@memory != :unavailable} class="text-[11px] text-base-content/40">
-              {bytes(@memory.total)} total
-            </span>
-          </div>
-          <div :if={@memory != :unavailable}>
-            <div class={["text-2xl font-semibold tabular-nums mt-1", level(@memory.used_pct)]}>
-              {@memory.used_pct}%
-            </div>
-            <div class="w-full bg-base-200 rounded-full h-1.5 mt-2 overflow-hidden">
-              <div
-                class={["h-full rounded-full", bar_colour(@memory.used_pct)]}
-                style={"width: #{@memory.used_pct}%"}
-              >
-              </div>
-            </div>
-            <div class="text-[11px] text-base-content/40 mt-1">
-              {bytes(@memory.used)} used · {bytes(@memory.available)} available
-            </div>
-          </div>
-          <div :if={@memory == :unavailable}>
-            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
-            <div class="text-[11px] text-base-content/40 mt-1">needs /proc — Linux only</div>
-          </div>
-        </div>
-
-        <!-- swap -->
-        <div class="rounded-box bg-base-100 border border-base-300 p-4">
-          <span class="text-xs text-base-content/60">Swap</span>
-          <div :if={@memory != :unavailable and @memory.swap_total > 0}>
-            <div class={["text-2xl font-semibold tabular-nums mt-1", level(@memory.swap_used_pct)]}>
-              {@memory.swap_used_pct}%
-            </div>
-            <div class="text-[11px] text-base-content/40 mt-3">
-              {bytes(@memory.swap_used)} of {bytes(@memory.swap_total)}
-            </div>
-          </div>
-          <div :if={@memory != :unavailable and @memory.swap_total == 0}>
-            <div class="text-2xl font-semibold text-base-content/30 mt-1">none</div>
-            <div class="text-[11px] text-base-content/40 mt-3">no swap configured</div>
-          </div>
-          <div :if={@memory == :unavailable}>
-            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
-            <div class="text-[11px] text-base-content/40 mt-3">needs /proc — Linux only</div>
-          </div>
-        </div>
-
-        <!-- load -->
-        <div class="rounded-box bg-base-100 border border-base-300 p-4">
-          <span class="text-xs text-base-content/60">Load average</span>
-          <div :if={@load != :unavailable}>
-            <% saturated = @load.one / @cpu_count * 100 %>
-            <div class={["text-2xl font-semibold tabular-nums mt-1", level(saturated)]}>
-              {@load.one}
-            </div>
-            <div class="text-[11px] text-base-content/40 mt-3">
-              {@load.five} over 5m · {@load.fifteen} over 15m
-            </div>
-            <div class="text-[11px] text-base-content/40">
-              {round(saturated)}% of {@cpu_count} {if @cpu_count == 1, do: "core", else: "cores"}
-            </div>
-          </div>
-          <div :if={@load == :unavailable}>
-            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
-            <div class="text-[11px] text-base-content/40 mt-3">needs /proc — Linux only</div>
-          </div>
-        </div>
+        <.stat
+          label="Active sessions"
+          value={num(@counters.active_now)}
+          hint="seen in the last 5 minutes"
+          icon="hero-signal"
+        />
+        <.stat
+          label="Events / min"
+          value={num(@counters.events_1m)}
+          hint="last 60 seconds"
+          icon="hero-bolt"
+        />
+        <.stat
+          label="Events / hour"
+          value={num(@counters.events_1h)}
+          hint="last 60 minutes"
+          icon="hero-bolt"
+        />
+        <.stat
+          label="Sessions / hour"
+          value={num(@counters.sessions_1h)}
+          hint="started in the last hour"
+          icon="hero-signal"
+        />
+        <.stat
+          label="Events today"
+          value={num(@counters.events_24h)}
+          hint="last 24 hours"
+          icon="hero-bolt"
+        />
+        <.stat
+          label="Sessions today"
+          value={num(@counters.sessions_24h)}
+          hint="last 24 hours"
+          icon="hero-signal"
+        />
       </div>
     </section>
 
@@ -412,34 +334,36 @@
         {if Admin.scoped?(@scope), do: "All time, within this filter", else: "All time"}
       </h2>
       <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
-        <div
-          :for={
-            stat <-
-              if(Admin.scoped?(@scope),
-                do: [],
-                else: [
-                  {"Users", @counters.users, "#{num(@counters.users_confirmed)} confirmed"},
-                  {"Sites", @counters.sites, "#{num(@counters.sites_claimed)} claimed"}
-                ]
-              ) ++
-                [
-                  {"Sessions", @counters.sessions, nil},
-                  {"Pageviews", @counters.pageviews, nil},
-                  {"Events", @counters.events, nil},
-                  {"Forms", @counters.forms, nil},
-                  {"Crawler sessions", @counters.crawler_sessions,
-                   "#{num(@counters.crawler_sessions_24h)} today"},
-                  {"Filtered as odd", @counters.anomalous_sessions, "dwell anomalies"}
-                ]
-          }
-          class="rounded-box bg-base-100 border border-base-300 p-4"
-        >
-          <div class="text-xs text-base-content/60">{elem(stat, 0)}</div>
-          <div class="text-xl font-semibold tabular-nums mt-1">{num(elem(stat, 1))}</div>
-          <div :if={elem(stat, 2)} class="text-[11px] text-base-content/40 mt-0.5">
-            {elem(stat, 2)}
-          </div>
-        </div>
+        <.stat
+          :if={!Admin.scoped?(@scope)}
+          label="Users"
+          value={num(@counters.users)}
+          hint={"#{num(@counters.users_confirmed)} confirmed"}
+          icon="hero-user"
+        />
+        <.stat
+          :if={!Admin.scoped?(@scope)}
+          label="Sites"
+          value={num(@counters.sites)}
+          hint={"#{num(@counters.sites_claimed)} claimed"}
+          icon="hero-globe-alt"
+        />
+        <.stat label="Sessions" value={num(@counters.sessions)} icon="hero-signal" />
+        <.stat label="Pageviews" value={num(@counters.pageviews)} icon="hero-document-text" />
+        <.stat label="Events" value={num(@counters.events)} icon="hero-bolt" />
+        <.stat label="Forms" value={num(@counters.forms)} icon="hero-clipboard-document-list" />
+        <.stat
+          label="Crawler sessions"
+          value={num(@counters.crawler_sessions)}
+          hint={"#{num(@counters.crawler_sessions_24h)} today"}
+          icon="hero-cpu-chip"
+        />
+        <.stat
+          label="Filtered as odd"
+          value={num(@counters.anomalous_sessions)}
+          hint="dwell anomalies"
+          icon="hero-funnel"
+        />
       </div>
     </section>
 
@@ -893,7 +817,116 @@
       :if={!Admin.scoped?(@scope)}
       class="rounded-box bg-base-100 border border-base-300 p-5"
     >
-      <h2 class="text-sm font-medium mb-4">This deployment</h2>
+      <h2 class="text-sm font-medium mb-4">System</h2>
+
+      <h3 class="text-xs uppercase tracking-wide text-base-content/50 mb-2">Server</h3>
+      <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <!-- cpu -->
+        <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
+          <div class="flex items-baseline justify-between">
+            <span class="text-xs text-base-content/60">CPU</span>
+            <span class="text-[11px] text-base-content/40">
+              {@cpu_count} {if @cpu_count == 1, do: "core", else: "cores"}
+            </span>
+          </div>
+          <div
+            :if={@cpu_util}
+            class={["text-2xl font-semibold tabular-nums mt-1", level(@cpu_util)]}
+          >
+            {@cpu_util}%
+          </div>
+          <div :if={is_nil(@cpu_util)} class="text-2xl font-semibold text-base-content/30 mt-1">
+            —
+          </div>
+          <div :if={@cpu_util} class="w-full bg-base-200 rounded-full h-1.5 mt-2 overflow-hidden">
+            <div
+              class={["h-full rounded-full", bar_colour(@cpu_util)]}
+              style={"width: #{@cpu_util}%"}
+            >
+            </div>
+          </div>
+          <div class="text-[11px] text-base-content/40 mt-1">
+            {cond do
+              @cpu_window -> "average over #{@cpu_window}s"
+              @cpu_sample == :unavailable -> "needs /proc — Linux only"
+              true -> "measuring…"
+            end}
+          </div>
+        </div>
+
+        <!-- memory -->
+        <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
+          <div class="flex items-baseline justify-between">
+            <span class="text-xs text-base-content/60">Memory</span>
+            <span :if={@memory != :unavailable} class="text-[11px] text-base-content/40">
+              {bytes(@memory.total)} total
+            </span>
+          </div>
+          <div :if={@memory != :unavailable}>
+            <div class={["text-2xl font-semibold tabular-nums mt-1", level(@memory.used_pct)]}>
+              {@memory.used_pct}%
+            </div>
+            <div class="w-full bg-base-200 rounded-full h-1.5 mt-2 overflow-hidden">
+              <div
+                class={["h-full rounded-full", bar_colour(@memory.used_pct)]}
+                style={"width: #{@memory.used_pct}%"}
+              >
+              </div>
+            </div>
+            <div class="text-[11px] text-base-content/40 mt-1">
+              {bytes(@memory.used)} used · {bytes(@memory.available)} available
+            </div>
+          </div>
+          <div :if={@memory == :unavailable}>
+            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
+            <div class="text-[11px] text-base-content/40 mt-1">needs /proc — Linux only</div>
+          </div>
+        </div>
+
+        <!-- swap -->
+        <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
+          <span class="text-xs text-base-content/60">Swap</span>
+          <div :if={@memory != :unavailable and @memory.swap_total > 0}>
+            <div class={["text-2xl font-semibold tabular-nums mt-1", level(@memory.swap_used_pct)]}>
+              {@memory.swap_used_pct}%
+            </div>
+            <div class="text-[11px] text-base-content/40 mt-3">
+              {bytes(@memory.swap_used)} of {bytes(@memory.swap_total)}
+            </div>
+          </div>
+          <div :if={@memory != :unavailable and @memory.swap_total == 0}>
+            <div class="text-2xl font-semibold text-base-content/30 mt-1">none</div>
+            <div class="text-[11px] text-base-content/40 mt-3">no swap configured</div>
+          </div>
+          <div :if={@memory == :unavailable}>
+            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
+            <div class="text-[11px] text-base-content/40 mt-3">needs /proc — Linux only</div>
+          </div>
+        </div>
+
+        <!-- load -->
+        <div class="rounded-box bg-base-200/50 border border-base-300 p-4">
+          <span class="text-xs text-base-content/60">Load average</span>
+          <div :if={@load != :unavailable}>
+            <% saturated = @load.one / @cpu_count * 100 %>
+            <div class={["text-2xl font-semibold tabular-nums mt-1", level(saturated)]}>
+              {@load.one}
+            </div>
+            <div class="text-[11px] text-base-content/40 mt-3">
+              {@load.five} over 5m · {@load.fifteen} over 15m
+            </div>
+            <div class="text-[11px] text-base-content/40">
+              {round(saturated)}% of {@cpu_count} {if @cpu_count == 1, do: "core", else: "cores"}
+            </div>
+          </div>
+          <div :if={@load == :unavailable}>
+            <div class="text-2xl font-semibold text-base-content/30 mt-1">—</div>
+            <div class="text-[11px] text-base-content/40 mt-3">needs /proc — Linux only</div>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="text-xs uppercase tracking-wide text-base-content/50 mb-2">Build</h3>
       <dl class="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-2 text-sm">
         <div
           :for={

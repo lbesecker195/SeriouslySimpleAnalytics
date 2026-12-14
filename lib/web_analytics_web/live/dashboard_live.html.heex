@@ -131,11 +131,7 @@
           ]}
           title="Filter out sessions whose dwell time makes them unusable"
         >
-          <span class={[
-            "w-2 h-2 rounded-full",
-            @filters.exclude_anomalies && "bg-warning",
-            !@filters.exclude_anomalies && "bg-base-content/30"
-          ]} />
+          <.icon name="hero-exclamation-triangle" class="w-3 h-3" />
           {if @filters.exclude_anomalies, do: "Anomalies filtered", else: "Anomalies shown"}
           <span class="badge badge-xs">
             {number(Map.get(@data[:overview] || %{}, :excluded_sessions, 0))}
@@ -200,21 +196,32 @@
     slider would spend most of its travel above an hour. The chart is the
     control's own legend — it shows the whole distribution, with the part the
     handles keep in colour and the part they cut greyed out, so the reader can
-    see what a drag is about to remove before letting go. --%>
+    see what a drag is about to remove before letting go.
+
+    Collapsed by default, like Origins below it — a secondary filter doesn't
+    need to sit above the fold on every tab. It opens on its own when a filter
+    is already active, so a shared link that narrows the range doesn't hide
+    the fact that it did. --%>
     <% dwell = @dwell %>
     <% dwell_labels = Analytics.dwell_bucket_labels() %>
     <% dwell_peak =
       dwell |> Enum.map(&((&1.kept || 0) + (&1.filtered || 0))) |> Enum.max(fn -> 0 end) %>
-    <div class="rounded-box bg-base-100 border border-base-300 px-4 py-3">
-      <div class="flex items-baseline justify-between gap-3 flex-wrap mb-2">
-        <span class="text-xs uppercase tracking-wide text-base-content/60">Session length</span>
-        <div class="flex items-center gap-2">
-          <span class={[
-            "text-xs font-medium tabular-nums",
-            Analytics.dwell_filtered?(@filters) && "text-primary"
-          ]}>
-            {Analytics.dwell_range_label(@filters)}
-          </span>
+    <details
+      open={Analytics.dwell_filtered?(@filters)}
+      class="rounded-box bg-base-100 border border-base-300"
+    >
+      <summary class="px-4 py-3 cursor-pointer flex items-center gap-3 flex-wrap text-xs">
+        <span class="uppercase tracking-wide text-base-content/60">Session length</span>
+        <span class={[
+          "font-medium tabular-nums",
+          Analytics.dwell_filtered?(@filters) && "text-primary"
+        ]}>
+          {Analytics.dwell_range_label(@filters)}
+        </span>
+      </summary>
+
+      <div class="px-4 pb-4">
+        <div class="flex items-center justify-end gap-2 mb-2">
           <button
             :if={Analytics.dwell_filtered?(@filters)}
             phx-click="reset_dwell"
@@ -223,64 +230,65 @@
             Reset
           </button>
         </div>
-      </div>
 
-      <div class="flex items-end gap-[3px] h-12" role="img" aria-label="Sessions by length">
-        <div
-          :for={{bucket, index} <- Enum.with_index(dwell)}
-          class="flex-1 min-w-0 flex items-end h-full"
-          title={"#{Enum.at(dwell_labels, index)} · #{number((bucket.kept || 0) + (bucket.filtered || 0))} sessions"}
-        >
-          <% total = (bucket.kept || 0) + (bucket.filtered || 0) %>
-          <% inside = index >= @filters.dwell_min and index <= @filters.dwell_max %>
+        <div class="flex items-end gap-[3px] h-12" role="img" aria-label="Sessions by length">
           <div
-            class={[
-              "w-full rounded-sm transition-colors",
-              inside && total > 0 && "bg-primary/70",
-              inside && total == 0 && "bg-primary/20",
-              !inside && "bg-base-300"
-            ]}
-            style={"height: #{if dwell_peak > 0 and total > 0, do: max(round(total * 100 / dwell_peak), 4), else: 3}%"}
+            :for={{bucket, index} <- Enum.with_index(dwell)}
+            class="flex-1 min-w-0 flex items-end h-full"
+            title={"#{Enum.at(dwell_labels, index)} · #{number((bucket.kept || 0) + (bucket.filtered || 0))} sessions"}
           >
+            <% total = (bucket.kept || 0) + (bucket.filtered || 0) %>
+            <% inside = index >= @filters.dwell_min and index <= @filters.dwell_max %>
+            <div
+              class={[
+                "w-full rounded-sm transition-colors",
+                inside && total > 0 && "bg-primary/70",
+                inside && total == 0 && "bg-primary/20",
+                !inside && "bg-base-300"
+              ]}
+              style={"height: #{if dwell_peak > 0 and total > 0, do: max(round(total * 100 / dwell_peak), 4), else: 3}%"}
+            >
+            </div>
           </div>
         </div>
-      </div>
 
-      <%!-- Two native inputs stacked in one track: HTML has no dual-range
-      control and this project takes no new dependencies. Both report together
-      on every drag, so the server never has to work out which one moved. --%>
-      <% last = length(dwell_labels) - 1 %>
-      <form phx-change="dwell_range" class="wa-range-pair mt-1">
-        <span class="wa-range-track" aria-hidden="true">
-          <span
-            class="wa-range-fill"
-            style={"left: #{@filters.dwell_min * 100 / last}%; right: #{100 - @filters.dwell_max * 100 / last}%"}
-          ></span>
-        </span>
-        <input
-          type="range"
-          name="dmin"
-          min="0"
-          max={last}
-          value={@filters.dwell_min}
-          step="1"
-          aria-label="Shortest session to include"
-        />
-        <input
-          type="range"
-          name="dmax"
-          min="0"
-          max={last}
-          value={@filters.dwell_max}
-          step="1"
-          aria-label="Longest session to include"
-        />
-      </form>
+        <%!-- Two native inputs stacked in one track: HTML has no dual-range
+        control and this project takes no new dependencies. Both report
+        together on every drag, so the server never has to work out which one
+        moved. --%>
+        <% last = length(dwell_labels) - 1 %>
+        <form phx-change="dwell_range" class="wa-range-pair mt-1">
+          <span class="wa-range-track" aria-hidden="true">
+            <span
+              class="wa-range-fill"
+              style={"left: #{@filters.dwell_min * 100 / last}%; right: #{100 - @filters.dwell_max * 100 / last}%"}
+            ></span>
+          </span>
+          <input
+            type="range"
+            name="dmin"
+            min="0"
+            max={last}
+            value={@filters.dwell_min}
+            step="1"
+            aria-label="Shortest session to include"
+          />
+          <input
+            type="range"
+            name="dmax"
+            min="0"
+            max={last}
+            value={@filters.dwell_max}
+            step="1"
+            aria-label="Longest session to include"
+          />
+        </form>
 
-      <div class="flex justify-between text-[10px] text-base-content/40">
-        <span :for={label <- dwell_labels} class="flex-1 text-center truncate">{label}</span>
+        <div class="flex justify-between text-[10px] text-base-content/40">
+          <span :for={label <- dwell_labels} class="flex-1 text-center truncate">{label}</span>
+        </div>
       </div>
-    </div>
+    </details>
     <%!-- Origins. Hashes, not addresses: nothing here stores an address. The
     hash is salted per site and rotated daily, which the note below says out
     loud because it is the one thing that would otherwise mislead — over a
@@ -372,17 +380,39 @@
         </p>
       </div>
     </details>
-    <!-- tabs -->
-    <div role="tablist" class="tabs tabs-bordered">
-      <button
-        :for={name <- tabs()}
-        role="tab"
-        phx-click="navigate"
-        phx-value-tab={name}
-        class={["tab capitalize", @tab == name && "tab-active font-medium"]}
+    <%!-- Fifteen tabs in one flat row had no way to scan — grouping by what
+    they're about does. The groups are purely visual: @tab is still a single
+    flat value, and navigating to a tab works exactly as before. --%>
+    <div role="tablist" class="tabs tabs-bordered flex-wrap items-end gap-y-1">
+      <div
+        :for={{{group, names}, index} <- Enum.with_index(tab_groups())}
+        class="flex items-end"
       >
-        {name}
-      </button>
+        <span
+          :if={index > 0}
+          class="self-stretch w-px bg-base-300 mx-2 my-1.5"
+          aria-hidden="true"
+        ></span>
+        <div class="flex flex-col">
+          <span
+            :if={group}
+            class="text-[10px] uppercase tracking-wide text-base-content/40 px-3"
+          >
+            {group}
+          </span>
+          <div class="flex">
+            <button
+              :for={name <- names}
+              role="tab"
+              phx-click="navigate"
+              phx-value-tab={name}
+              class={["tab capitalize", @tab == name && "tab-active font-medium"]}
+            >
+              {name}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <% live = @live || %{} %>
@@ -538,21 +568,31 @@
     <!-- ============================= OVERVIEW ============================ -->
     <div :if={@tab == "overview"} class="space-y-6">
       <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <.stat label="Sessions" value={number(overview[:sessions])} />
-        <.stat label="Visitors" value={number(overview[:visitors])} />
-        <.stat label="Pageviews" value={number(overview[:pageviews])} />
+        <.stat label="Sessions" value={number(overview[:sessions])} icon="hero-signal" />
+        <.stat label="Visitors" value={number(overview[:visitors])} icon="hero-user" />
+        <.stat label="Pageviews" value={number(overview[:pageviews])} icon="hero-document-text" />
         <.stat
           label="Avg dwell"
           value={duration(overview[:dwell_ms])}
           hint={"#{duration(overview[:active_ms])} active"}
+          icon="hero-clock"
         />
-        <.stat label="Bounce rate" value={percent(overview[:bounce_rate])} />
-        <.stat label="Avg max scroll" value={percent(overview[:max_scroll])} />
-        <.stat label="Clicks" value={number(overview[:clicks])} />
+        <.stat
+          label="Bounce rate"
+          value={percent(overview[:bounce_rate])}
+          icon="hero-arrow-uturn-left"
+        />
+        <.stat
+          label="Avg max scroll"
+          value={percent(overview[:max_scroll])}
+          icon="hero-chevron-double-down"
+        />
+        <.stat label="Clicks" value={number(overview[:clicks])} icon="hero-cursor-arrow-rays" />
         <.stat
           label="Outbound"
           value={number(overview[:outbound])}
           hint="caught on mousedown"
+          icon="hero-arrow-top-right-on-square"
         />
       </div>
 

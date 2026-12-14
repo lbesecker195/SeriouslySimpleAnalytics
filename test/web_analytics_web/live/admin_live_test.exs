@@ -105,7 +105,7 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
       assert html =~ site.key
       assert html =~ "ClaudeBot"
       assert html =~ "Most recent sessions"
-      assert html =~ "This deployment"
+      assert html =~ "System"
     end
 
     test "shows who an identified session was about, linked to their timeline", %{
@@ -289,7 +289,7 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
     test "shows host CPU and memory, or says why it cannot", %{conn: conn} do
       {:ok, live, html} = live_loaded(conn, ~p"/admin")
 
-      assert html =~ "This server"
+      assert html =~ "Server"
       assert html =~ "CPU"
       assert html =~ "Memory"
       assert html =~ "Load average"
@@ -615,10 +615,10 @@ defmodule WebAnalyticsWeb.AdminLiveTest do
       {:ok, _live, unfiltered} = live_loaded(conn, ~p"/admin")
 
       # A global user count beside nine scoped numbers quietly misleads.
-      assert unfiltered =~ "This deployment"
-      refute filtered =~ "This deployment"
-      assert unfiltered =~ "This server"
-      refute filtered =~ "This server"
+      assert unfiltered =~ "System"
+      refute filtered =~ "System"
+      assert unfiltered =~ "Server"
+      refute filtered =~ "Server"
     end
 
     test "clearing returns to everything", %{conn: conn} do
