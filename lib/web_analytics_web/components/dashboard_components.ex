@@ -11,11 +11,15 @@ defmodule WebAnalyticsWeb.DashboardComponents do
   attr :value, :string, required: true
   attr :hint, :string, default: nil
   attr :tone, :string, default: "neutral"
+  attr :icon, :string, default: nil, doc: "an optional hero-* name, for the page's main metrics"
 
   def stat(assigns) do
     ~H"""
     <div class="rounded-box bg-base-100 border border-base-300 px-4 py-3">
-      <div class="text-xs uppercase tracking-wide text-base-content/60">{@label}</div>
+      <div class="flex items-center justify-between gap-2">
+        <div class="text-xs uppercase tracking-wide text-base-content/60">{@label}</div>
+        <.icon :if={@icon} name={@icon} class="w-3.5 h-3.5 text-base-content/30 shrink-0" />
+      </div>
       <div class={[
         "text-2xl font-semibold tabular-nums mt-1",
         @tone == "warning" && "text-warning",
